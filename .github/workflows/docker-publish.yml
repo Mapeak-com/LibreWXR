@@ -25,6 +25,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      - name: Image name
+        # GHCR names must be lowercase; the owner name may not be.
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/librewxr" >> "$GITHUB_ENV"
+
       - name: Verify version consistency and release tag
         run: |
           python3 scripts/check_versions.py
@@ -47,7 +51,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@v6
         with:
-          images: ghcr.io/joshuakimsey/librewxr
+          images: ${{ env.IMAGE }}
           tags: |
             type=semver,pattern={{version}}
             type=sha
@@ -70,7 +74,7 @@ jobs:
           context: .
           platforms: ${{ matrix.platform }}
           labels: ${{ steps.meta.outputs.labels }}
-          outputs: type=image,name=ghcr.io/joshuakimsey/librewxr,push-by-digest=true,name-canonical=true,push=true
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
 
       - name: Prepare
         run: |
@@ -103,6 +107,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      - name: Image name
+        # GHCR names must be lowercase; the owner name may not be.
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/librewxr" >> "$GITHUB_ENV"
+
       - name: Download digests
         uses: actions/download-artifact@v8
         with:
@@ -124,7 +132,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@v6
         with:
-          images: ghcr.io/joshuakimsey/librewxr
+          images: ${{ env.IMAGE }}
           tags: |
             type=semver,pattern={{version}}
             type=sha
@@ -140,8 +148,8 @@ jobs:
         run: |
           TAGS=$(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$META_JSON")
           docker buildx imagetools create $TAGS \
-            $(printf 'ghcr.io/joshuakimsey/librewxr@sha256:%s ' *)
+            $(printf "${IMAGE}@sha256:%s " *)
 
       - name: Inspect image
         run: |
-          docker buildx imagetools inspect ghcr.io/joshuakimsey/librewxr:${{ steps.meta.outputs.version }}
+          docker buildx imagetools inspect ${IMAGE}:${{ steps.meta.outputs.version }}
