@@ -88,6 +88,16 @@ class Settings(BaseSettings):
     color_schemes_file: str = ""
     fetch_interval: int = 600  # seconds between fetches (10 min = radar frame cadence)
     max_frames: int = 12
+    # Seconds a past frame must age before weather-maps.json lists it.
+    # 0 lists every frame as soon as it exists.  A deployment whose key
+    # source publishes late (IMS: ~10 min) sets it so the newest listed
+    # frame holds real data rather than a carried-forward stand-in.
+    weather_maps_lag_sec: int = 0
+    # Seconds between frames moved along the rain's motion that are listed
+    # between the real frames of weather-maps.json (0 = only real frames).
+    # 60 turns 5-min radar into a 1-min animation; such a timestamp is
+    # rendered on request from the two real frames around it.
+    interpolation_step_sec: int = 0
     max_zoom: int = 12
     # Root log level: DEBUG / INFO / WARNING / ERROR / CRITICAL
     # (case-insensitive; normalized to uppercase by the validator).
