@@ -77,6 +77,13 @@ class ColorScheme(BaseModel):
     name: str
 
 
+class RadarLatest(BaseModel):
+    """The latest radar scan of the region that draws the rain at a point."""
+
+    region: str
+    time: int
+
+
 class RadarData(BaseModel):
     past: list[RadarTimestamp]
     nowcast: list[RadarTimestamp]

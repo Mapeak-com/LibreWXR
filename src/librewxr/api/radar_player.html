@@ -1,0 +1,175 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Copyright (C) 2026 Joshua Kimsey -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Plays the radar of the area in view the way a client would, to check its timing.">
+  <link rel="icon" href="data:,">
+  <title>LibreWXR Radar Player</title>
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@6.0.0/dist/maplibre-gl.css">
+  <style>
+    :root { color-scheme: light dark; --panel: rgba(255, 255, 255, 0.94); --text: #14202b; --muted: #5a6b78; --accent: #0f7b6c; }
+    @media (prefers-color-scheme: dark) { :root { --panel: rgba(13, 20, 29, 0.94); --text: #edf4f8; --muted: #8b9ba9; --accent: #55d6be; } }
+    html, body { margin: 0; height: 100%; background: #0d141d; font: 14px/1.4 system-ui, sans-serif; color: var(--text); }
+    #map { position: absolute; inset: 0; }
+    .panel { position: absolute; left: 12px; right: 12px; bottom: 44px; max-width: 640px; margin: 0 auto; padding: 10px 14px;
+      background: var(--panel); border-radius: 12px; box-shadow: 0 2px 12px rgba(0, 0, 0, 0.3); display: grid; gap: 6px; }
+    .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .grow { flex: 1; min-width: 120px; }
+    .muted { color: var(--muted); }
+    .time { font-variant-numeric: tabular-nums; font-weight: 600; min-width: 4.5em; text-align: end; }
+    button { font: inherit; border: 0; border-radius: 999px; padding: 4px 12px; background: var(--accent); color: #fff; cursor: pointer; }
+    input[type=range] { width: 100%; accent-color: var(--accent); }
+    label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+  <div class="panel">
+    <div class="row">
+      <button id="play" type="button">Pause</button>
+      <input id="slider" class="grow" type="range" min="0" max="0" step="1" value="0" aria-label="Moment">
+      <span id="time" class="time">--:--</span>
+    </div>
+    <div class="row muted">
+      <span id="area" class="grow">Loading...</span>
+      <label><input id="all" type="checkbox"> All listed moments</label>
+    </div>
+  </div>
+  <script type="module">
+    import * as maplibregl from "https://unpkg.com/maplibre-gl@6.0.0/dist/maplibre-gl.mjs";
+    maplibregl.setWorkerUrl("https://unpkg.com/maplibre-gl@6.0.0/dist/maplibre-gl-worker.mjs");
+
+    const WINDOW_SECONDS = 30 * 60;
+    const FRAME_MILLISECONDS = 200;
+    const HOLD_LAST_MILLISECONDS = 1500;
+    const COLOR_SCHEME = 2;
+
+    const map = new maplibregl.Map({
+      container: "map",
+      style: "https://tiles.openfreemap.org/styles/positron",
+      center: [35.0, 31.8],
+      zoom: 6,
+      hash: true,
+    });
+
+    const slider = document.getElementById("slider");
+    const playButton = document.getElementById("play");
+    const timeLabel = document.getElementById("time");
+    const areaLabel = document.getElementById("area");
+    const allCheckbox = document.getElementById("all");
+
+    let listing = null;
+    let latest = null;
+    let frames = [];
+    let index = 0;
+    let playing = true;
+    let shownAt = 0;
+
+    function formatTime(seconds) {
+      return new Date(seconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    }
+
+    async function loadListing() {
+      listing = await (await fetch("public/weather-maps.json")).json();
+    }
+
+    async function loadLatest() {
+      const center = map.getCenter();
+      const response = await fetch(`v2/radar/latest?lat=${center.lat.toFixed(4)}&lon=${center.lng.toFixed(4)}`);
+      latest = response.ok ? await response.json() : null;
+    }
+
+    function selectFrames() {
+      const past = listing.radar.past;
+      const end = allCheckbox.checked || latest == null ? past[past.length - 1].time : latest.time;
+      const start = allCheckbox.checked ? past[0].time : end - WINDOW_SECONDS;
+      return past.filter(frame => frame.time >= start && frame.time <= end);
+    }
+
+    function layerId(frame) {
+      return `radar-${frame.time}`;
+    }
+
+    function showFrames(next) {
+      for (const frame of frames) {
+        if (!next.some(other => other.time === frame.time)) {
+          map.removeLayer(layerId(frame));
+          map.removeSource(layerId(frame));
+        }
+      }
+      for (const frame of next) {
+        if (map.getSource(layerId(frame)) == null) {
+          map.addSource(layerId(frame), {
+            type: "raster",
+            tiles: [`${listing.host}${frame.path}/256/{z}/{x}/{y}/${COLOR_SCHEME}/1_0.png`],
+            tileSize: 256,
+          });
+          map.addLayer({
+            id: layerId(frame),
+            type: "raster",
+            source: layerId(frame),
+            paint: { "raster-opacity": 0, "raster-opacity-transition": { duration: 0, delay: 0 }, "raster-fade-duration": 0 },
+          });
+        }
+      }
+      frames = next;
+      slider.max = String(Math.max(frames.length - 1, 0));
+      showFrame(frames.length - 1);
+    }
+
+    function showFrame(next) {
+      for (const [position, frame] of frames.entries()) {
+        map.setPaintProperty(layerId(frame), "raster-opacity", position === next ? 0.8 : 0);
+      }
+      index = next;
+      shownAt = Date.now();
+      slider.value = String(next);
+      timeLabel.textContent = frames[next] ? formatTime(frames[next].time) : "--:--";
+    }
+
+    function describeArea() {
+      if (latest == null) {
+        areaLabel.textContent = "No radar here";
+        return;
+      }
+      const minutes = Math.round((Date.now() / 1000 - latest.time) / 60);
+      const newest = listing.radar.past[listing.radar.past.length - 1].time;
+      areaLabel.textContent = `${latest.region}: latest scan ${formatTime(latest.time)} (${minutes} min ago) - newest listed ${formatTime(newest)}`;
+    }
+
+    async function refresh() {
+      await Promise.all([loadListing(), loadLatest()]);
+      describeArea();
+      showFrames(selectFrames());
+    }
+
+    function canAdvance() {
+      const next = frames[(index + 1) % frames.length];
+      if (!playing || frames.length < 2 || !map.isSourceLoaded(layerId(next))) {
+        return false;
+      }
+      return index !== frames.length - 1 || Date.now() - shownAt >= HOLD_LAST_MILLISECONDS;
+    }
+
+    playButton.addEventListener("click", () => {
+      playing = !playing;
+      playButton.textContent = playing ? "Pause" : "Play";
+    });
+    slider.addEventListener("input", () => {
+      playing = false;
+      playButton.textContent = "Play";
+      showFrame(Number(slider.value));
+    });
+    allCheckbox.addEventListener("change", () => showFrames(selectFrames()));
+    map.on("load", () => {
+      refresh();
+      map.on("moveend", refresh);
+      setInterval(refresh, 60 * 1000);
+      setInterval(() => canAdvance() && showFrame((index + 1) % frames.length), FRAME_MILLISECONDS);
+    });
+  </script>
+</body>
+</html>

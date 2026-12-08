@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 
 from librewxr.data.memmap_guard import atomic_memmap_write
+from librewxr.data.scans import RegionScan, find_region_scans, rain_fingerprint
 
 logger = logging.getLogger(__name__)
 
@@ -20,6 +21,9 @@ logger = logging.getLogger(__name__)
 class RadarFrame:
     timestamp: int  # Unix timestamp
     regions: dict[str, np.ndarray] = field(default_factory=dict)
+    # Per region, the ``rain_fingerprint`` of its array - what tells a new
+    # scan from a frame that repeats the previous one (see data/scans.py).
+    fingerprints: dict[str, str | None] = field(default_factory=dict)
 
 
 class FrameStore:
@@ -61,6 +65,10 @@ class FrameStore:
         # timestamp -> monotonic time at which it was evicted but its files
         # were deliberately kept.  Only populated while evict_grace_s > 0.
         self._evict_pending: dict[int, float] = {}
+        # Bumped whenever the frames change, so a cached ``region_scans``
+        # computed from older frames is never served.
+        self._generation = 0
+        self._region_scans: tuple[int, dict[str, list[RegionScan]]] | None = None
         self._lock = asyncio.Lock()
         if cache_dir is not None:
             self._memmap_dir = Path(cache_dir) / "radar"
@@ -148,8 +156,9 @@ class FrameStore:
         name: str,
         data: np.ndarray,
         existing: dict[str, np.ndarray] | None,
-    ) -> tuple[np.ndarray, bool]:
-        """Return (array, wrote) for one region, skipping writes when possible.
+        existing_fingerprints: dict[str, str | None] | None = None,
+    ) -> tuple[np.ndarray, bool, str | None]:
+        """Return (array, wrote, fingerprint) for one region, skipping writes when possible.
 
         Avoids rewriting byte-identical data every fetch cycle (a merge
         that re-supplies an unchanged array would otherwise copy tens of
@@ -162,6 +171,8 @@ class FrameStore:
           forward) is hardlinked to the target, so no bytes are copied.
 
         Anything else is written through the atomic ``_to_memmap`` path.
+        The fingerprint of reused data is carried over rather than
+        recomputed.
         """
         final_path = self._memmap_dir / f"{timestamp}_{name}.dat"
         if existing is not None and name in existing:
@@ -171,17 +182,19 @@ class FrameStore:
                 and cur.dtype == data.dtype
                 and np.array_equal(cur, data)
             ):
-                return cur, False
-            return self._to_memmap(timestamp, name, data), True
+                return cur, False, (existing_fingerprints or {}).get(name)
+            written = self._to_memmap(timestamp, name, data)
+            return written, True, rain_fingerprint(written)
 
         if isinstance(data, np.memmap):
             src = Path(str(data.filename))
             if src.parent == self._memmap_dir and src.name == final_path.name:
                 # The array already IS the target file (boot-restore of an
                 # existing slot) — reopen read-only, no write.
-                return np.memmap(
+                reopened = np.memmap(
                     final_path, dtype=data.dtype, mode="r", shape=data.shape,
-                ), False
+                )
+                return reopened, False, rain_fingerprint(reopened)
             if src.parent == self._memmap_dir and src.name.endswith(".dat"):
                 # Carry-forward from a sibling slot: hardlink the existing
                 # file so both slot names share one inode.  A later rewrite
@@ -192,11 +205,13 @@ class FrameStore:
                 except OSError:
                     pass
                 else:
-                    return np.memmap(
+                    linked = np.memmap(
                         final_path, dtype=data.dtype, mode="r", shape=data.shape,
-                    ), True
+                    )
+                    return linked, True, rain_fingerprint(linked)
 
-        return self._to_memmap(timestamp, name, data), True
+        written = self._to_memmap(timestamp, name, data)
+        return written, True, rain_fingerprint(written)
 
     async def add_frame(self, frame: RadarFrame) -> tuple[int | None, bool]:
         """Add a frame, evicting the oldest if at capacity.
@@ -221,17 +236,22 @@ class FrameStore:
             existing_regions = (
                 existing_frame.regions if existing_frame is not None else None
             )
+            existing_fingerprints = (
+                existing_frame.fingerprints if existing_frame is not None else None
+            )
             region_items = list(frame.regions.items())
             resolved = await asyncio.gather(*[
                 asyncio.to_thread(
                     self._resolve_region_array,
                     frame.timestamp, name, data, existing_regions,
+                    existing_fingerprints,
                 )
                 for name, data in region_items
             ])
             wrote_any = False
-            for (name, _data), (array, wrote) in zip(region_items, resolved):
+            for (name, _data), (array, wrote, fingerprint) in zip(region_items, resolved):
                 frame.regions[name] = array
+                frame.fingerprints[name] = fingerprint
                 wrote_any = wrote_any or wrote
 
             # Merge into existing frame if same timestamp.
@@ -246,6 +266,9 @@ class FrameStore:
             if existing_frame is not None:
                 existing_frame.regions = {
                     **existing_frame.regions, **frame.regions
+                }
+                existing_frame.fingerprints = {
+                    **existing_frame.fingerprints, **frame.fingerprints
                 }
                 if not wrote_any:
                     # Every merged region was byte-identical to what is
@@ -262,6 +285,7 @@ class FrameStore:
                 self._frame_versions[frame.timestamp] = (
                     self._frame_versions.get(frame.timestamp, 0) + 1
                 )
+                self._generation += 1
                 return None, True
 
             evicted_ts = None
@@ -276,6 +300,7 @@ class FrameStore:
             self._frames.sort(key=lambda f: f.timestamp)
             self._frame_versions[frame.timestamp] = 1
             self._by_ts[frame.timestamp] = frame
+            self._generation += 1
             return evicted_ts, False
 
     async def get_frame(self, timestamp: int) -> RadarFrame | None:
@@ -294,6 +319,20 @@ class FrameStore:
         to exclude nowcast tiles from the shared store.
         """
         return self._frame_versions.get(timestamp)
+
+    def region_scans(self) -> dict[str, list[RegionScan]]:
+        """The scans of every region in the store, oldest first (see data/scans.py).
+
+        Lock-free like ``frame_version``: the frame list is only ever
+        swapped whole, and the result is cached until the frames change.
+        """
+        generation = self._generation
+        cached = self._region_scans
+        if cached is not None and cached[0] == generation:
+            return cached[1]
+        scans = find_region_scans(list(self._frames))
+        self._region_scans = (generation, scans)
+        return scans
 
     async def get_latest_frame(self) -> RadarFrame | None:
         async with self._lock:
@@ -342,6 +381,7 @@ class FrameStore:
                             os.path.basename(str(arr.filename)),
                             arr.dtype.str,
                             list(arr.shape),
+                            f.fingerprints.get(name),
                         ]
                         for name, arr in f.regions.items()
                     },
@@ -407,8 +447,9 @@ class FrameStore:
             )
             missing = ""
             try:
-                for name, (basename, dtype_str, shape) in f_info["regions"].items():
+                for name, (basename, dtype_str, shape, *rest) in f_info["regions"].items():
                     missing = basename
+                    frame.fingerprints[name] = rest[0] if rest else None
                     old_arr = old_frame.regions.get(name) if old_frame is not None else None
                     if (
                         version_ok
@@ -455,6 +496,9 @@ class FrameStore:
         # the two never drift apart across snapshot refreshes.
         self._by_ts = {f.timestamp: f for f in new_frames}
         self._frame_versions = new_versions
+        self._generation = getattr(self, "_generation", 0) + 1
+        if not hasattr(self, "_region_scans"):
+            self._region_scans = None
         self._persistent = True
         if not hasattr(self, "_lock"):
             self._lock = asyncio.Lock()
@@ -472,6 +516,7 @@ class FrameStore:
         """
         self._frames = []
         self._by_ts.clear()
+        self._generation += 1
         if self._persistent:
             logger.info("Frame memmaps retained on disk at %s", self._memmap_dir)
         else:

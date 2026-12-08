@@ -25,6 +25,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from librewxr.api import routes
 from librewxr.api.dashboard import router as dashboard_router
+from librewxr.api.radar_player import router as radar_player_router
 from librewxr.api.metrics import router as metrics_router
 from librewxr.api.tile_history import router as tile_history_router
 from librewxr.colors import schemes
@@ -1200,6 +1201,9 @@ app.include_router(routes.router)
 
 if settings.dashboard_enabled:
     app.include_router(dashboard_router)
+
+if settings.radar_player_enabled:
+    app.include_router(radar_player_router)
 
 if settings.metrics_enabled:
     app.include_router(metrics_router)

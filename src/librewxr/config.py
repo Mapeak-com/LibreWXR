@@ -75,6 +75,10 @@ class Settings(BaseSettings):
     # channel above.
     dashboard_enabled: bool = True
     dashboard_path: str = "/dashboard"
+    # A page that plays the radar of the area in view the way a client
+    # would, ending at the latest scan of the region under the map centre.
+    radar_player_enabled: bool = True
+    radar_player_path: str = "/player"
     metrics_enabled: bool = True
     metrics_path: str = "/metrics"
 
@@ -88,16 +92,16 @@ class Settings(BaseSettings):
     color_schemes_file: str = ""
     fetch_interval: int = 600  # seconds between fetches (10 min = radar frame cadence)
     max_frames: int = 12
-    # Seconds a past frame must age before weather-maps.json lists it.
-    # 0 lists every frame as soon as it exists.  A deployment whose key
-    # source publishes late (IMS: ~10 min) sets it so the newest listed
-    # frame holds real data rather than a carried-forward stand-in.
-    weather_maps_lag_sec: int = 0
-    # Seconds between frames moved along the rain's motion that are listed
-    # between the real frames of weather-maps.json (0 = only real frames).
-    # 60 turns 5-min radar into a 1-min animation; such a timestamp is
-    # rendered on request from the two real frames around it.
+    # Seconds between the moments weather-maps.json lists (0 = only the
+    # stored frames).  Each moment is rendered on request from every
+    # region's own scans around it, moved along the rain's motion, so
+    # regions that scan every 5 and every 10 min both play smoothly - 60
+    # gives a 1-min animation.
     interpolation_step_sec: int = 0
+    # Widest gap between two scans of a region that is still bridged by
+    # motion, and how long a region's latest scan is shown after it was
+    # taken.  Wide enough for a 10-min source that missed a scan.
+    scan_max_gap_sec: int = 1800
     max_zoom: int = 12
     # Root log level: DEBUG / INFO / WARNING / ERROR / CRITICAL
     # (case-insensitive; normalized to uppercase by the validator).

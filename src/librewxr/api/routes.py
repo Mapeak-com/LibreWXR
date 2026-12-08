@@ -26,6 +26,7 @@ from librewxr.api.models import (
     LightningProperties,
     LightningResponse,
     RadarData,
+    RadarLatest,
     RadarTimestamp,
     SatelliteData,
     StormCellFeature,
@@ -39,6 +40,8 @@ from librewxr.colors.schemes import SCHEME_NAMES, capture_luts, current_version
 from librewxr.config import settings
 from librewxr.data.alerts_store import AlertEntry, ensure_valid_polygon
 from librewxr.data.lightning_store import LightningStore
+from librewxr.data.regions import RegionDef
+from librewxr.data.scans import RegionMoment, RegionScan, region_at, region_moment
 from librewxr.data.store import FrameStore
 from librewxr.data.worker_pulse import (
     read_pipeline_pulse,
@@ -52,6 +55,7 @@ from librewxr.tiles.cache import CachedRender, TileCache
 from librewxr.tiles.coordinates import (
     coord_cache_bytes,
     coord_cache_stats,
+    overlapping_regions,
     tile_bounds,
     window_origin,
 )
@@ -65,7 +69,7 @@ from librewxr.tiles.renderer import (
     TileGeometry,
     transparent_fast_path_label,
 )
-from librewxr.tiles.interpolation import bracketing_frames, in_between_timestamps, interpolate_geometry
+from librewxr.tiles.interpolation import interpolate_geometry, region_fractions, regular_timestamps, tile_scans
 from librewxr.tiles.request_tracker import TileRequestTracker
 from librewxr.tiles.satellite_renderer import (
     render_gmgsi_composite_tile,
@@ -871,15 +875,9 @@ async def build_weather_maps_response() -> WeatherMapsResponse:
     timestamps = await frame_store.get_timestamps()
     host = settings.public_url.rstrip("/")
 
-    # Frames younger than ``weather_maps_lag_sec`` are left out of the
-    # listing: a source that publishes late fills them with stand-in copies
-    # of older frames, which an animation plays as a jump back in time.
     listed = list(timestamps)
-    if settings.weather_maps_lag_sec > 0:
-        listed_until = time.time() - settings.weather_maps_lag_sec
-        listed = [ts for ts in listed if ts <= listed_until]
-    if settings.interpolation_step_sec > 0:
-        listed += in_between_timestamps(listed, settings.interpolation_step_sec, _max_interpolation_gap())
+    if settings.interpolation_step_sec > 0 and timestamps:
+        listed = regular_timestamps(min(timestamps), max(timestamps), settings.interpolation_step_sec)
     past = [
         RadarTimestamp(time=ts, path=f"/v2/radar/{ts}")
         for ts in sorted(listed)
@@ -929,6 +927,26 @@ async def build_weather_maps_response() -> WeatherMapsResponse:
 async def weather_maps() -> WeatherMapsResponse:
     """Rain Viewer-compatible metadata endpoint."""
     return await build_weather_maps_response()
+
+
+@router.get("/v2/radar/latest", response_model=RadarLatest)
+async def radar_latest(
+    lat: float = Query(ge=-90, le=90),
+    lon: float = Query(ge=-180, le=180),
+) -> RadarLatest:
+    """When the rain at a point was last scanned.
+
+    Each region scans and publishes at its own pace, so the newest listed
+    moment can be newer than the data of the area a client is looking at;
+    a client ends its animation here instead.
+    """
+    if frame_store is None:
+        raise HTTPException(status_code=404, detail="No radar data")
+    scans = frame_store.region_scans()
+    name = region_at(scans, lat, lon, enabled_regions)
+    if name is None:
+        raise HTTPException(status_code=404, detail="No radar data at this point")
+    return RadarLatest(region=name, time=scans[name][-1].time)
 
 
 async def _latest_timestamps_cached() -> list[int]:
@@ -1281,13 +1299,9 @@ async def radar_tile(
     tile_size = 512 if size >= 512 else 256
 
     if settings.interpolation_step_sec > 0 and not (arrows or cells or lightning):
-        stored = await _latest_timestamps_cached()
-        if timestamp not in stored:
-            bracket = bracketing_frames(stored, timestamp, _max_interpolation_gap())
-            if bracket is not None:
-                return await _interpolated_radar_tile(
-                    request, timestamp, bracket, z, xi, yi, tile_size, smooth, snow, color, ext,
-                )
+        scan_tile = await _scan_radar_tile(request, timestamp, z, xi, yi, tile_size, smooth, snow, color, ext)
+        if scan_tile is not None:
+            return scan_tile
 
     arrow_style = ""
     if arrows in ("1", "true", "light"):
@@ -1712,33 +1726,29 @@ async def radar_tile(
     )
 
 
-def _max_interpolation_gap() -> int:
-    """Widest gap between real frames that is still bridged by in-between frames.
-
-    One missed fetch is bridged; a longer outage is shown as the gap it is
-    rather than as rain gliding across it.
-    """
-    return 2 * settings.fetch_interval
-
-
-async def _plain_geometry(timestamp: int, z: int, x: int, y: int, tile_size: int, smooth: bool, snow: bool) -> TileGeometry:
-    """The cached geometry of a real frame's tile, computed the way the radar route does."""
-    geom_key = (timestamp, z, x, y, tile_size, smooth, snow)
+async def _scan_composition_geometry(
+    side: dict[str, RegionScan], timestamp: int,
+    z: int, x: int, y: int, tile_size: int, smooth: bool, snow: bool,
+) -> TileGeometry:
+    """The cached geometry of a tile drawn from one scan of each region, composited the way the radar route does."""
+    has_nwp = nwp_chain is not None and nwp_chain.has_data()
+    geom_key = (
+        "scans", tuple(sorted((name, scan.time, scan.fingerprint) for name, scan in side.items())),
+        z, x, y, tile_size, smooth, snow, timestamp if has_nwp else None,
+    )
     geom = tile_cache.get(geom_key)
     if geom is not None:
         return geom
-    frame = await frame_store.get_frame(timestamp)
-    if frame is None:
-        raise HTTPException(status_code=404, detail="Frame not found")
+    frame_regions = {name: scan.data for name, scan in side.items()}
     label = transparent_fast_path_label(
-        frame.regions, z, x, y, enabled_regions, nwp_chain, precip_mask, timestamp, None,
+        frame_regions, z, x, y, enabled_regions, nwp_chain, precip_mask, timestamp, None,
     )
     if label is not None:
         geom = TileGeometry.transparent(tile_size, fast_path=label)
     else:
         geom = await asyncio.to_thread(
             compute_tile_geometry,
-            frame_regions=frame.regions,
+            frame_regions=frame_regions,
             z=z, x=x, y=y,
             tile_size=tile_size,
             smooth=smooth,
@@ -1753,49 +1763,86 @@ async def _plain_geometry(timestamp: int, z: int, x: int, y: int, tile_size: int
     return geom
 
 
-async def _interpolated_radar_tile(
+def _moments_at(
+    regions: list[RegionDef], scans: dict[str, list[RegionScan]], timestamp: int, z: int, x: int, y: int,
+) -> dict[str, RegionMoment]:
+    """What each region shows on a tile at ``timestamp``, from the scans that change the tile."""
+    moments: dict[str, RegionMoment] = {}
+    for region in regions:
+        region_scans = scans.get(region.name)
+        if not region_scans:
+            continue
+        moment = region_moment(tile_scans(region, region_scans, z, x, y), timestamp, settings.scan_max_gap_sec)
+        if moment is not None:
+            moments[region.name] = moment
+    return moments
+
+
+async def _scan_radar_tile(
     request: Request,
     timestamp: int,
-    bracket: tuple[int, int],
     z: int, x: int, y: int,
     tile_size: int, smooth: bool, snow: bool, color: int, ext: str,
-) -> Response:
-    """A radar tile between two real frames, moved along the rain's motion.
+) -> Response | None:
+    """A plain radar tile drawn from every region's own scans around ``timestamp``.
 
-    Plain tiles only - overlays are drawn for real frames.  Served with the
-    lifetime of the frames it is made of.
+    ``None`` leaves the tile to the stored-frame route: a moment outside the
+    stored frames, or one at which every region has a scan of its own.  A
+    tile that holds a region's latest scan changes when the next scan
+    arrives, so it is cached briefly; one between scans is final.
     """
+    stored = await _latest_timestamps_cached()
+    if not stored or not min(stored) <= timestamp <= max(stored):
+        return None
+    regions = overlapping_regions(z, x, y, enabled_regions)
+    moments = await asyncio.to_thread(
+        _moments_at, regions, frame_store.region_scans(), timestamp, z, x, y,
+    )
+    if all(moment.before.time == timestamp for moment in moments.values()) and timestamp in stored:
+        return None
+
+    pairs = tuple(sorted(
+        (
+            name, moment.before.time, moment.before.fingerprint,
+            moment.after.time if moment.after else None, moment.after.fingerprint if moment.after else None,
+        )
+        for name, moment in moments.items()
+    ))
+    fractions_key = tuple(sorted((name, round(moment.fraction, 4)) for name, moment in moments.items()))
     rain_lut, snow_lut, pal_ver = capture_luts(color)
     present_key = (
-        "interpolated", timestamp, z, x, y, tile_size, smooth, snow,
+        "scans", timestamp, pairs, fractions_key, z, x, y, tile_size, smooth, snow,
         color, ext, settings.webp_quality, f"p{pal_ver}",
     )
     cached = tile_cache.get(present_key)
     if isinstance(cached, CachedRender):
         tile_bytes, etag = cached.data, cached.etag
     else:
-        before, after = bracket
-        geom_before = await _plain_geometry(before, z, x, y, tile_size, smooth, snow)
-        geom_after = await _plain_geometry(after, z, x, y, tile_size, smooth, snow)
-        fraction = (timestamp - before) / (after - before)
-        geom = await asyncio.to_thread(
-            interpolate_geometry, geom_before, geom_after, fraction,
-            (before, after, z, x, y, tile_size, smooth),
+        geom = await _scan_composition_geometry(
+            {name: moment.before for name, moment in moments.items()}, timestamp, z, x, y, tile_size, smooth, snow,
         )
+        if any(moment.after is not None for moment in moments.values()):
+            geom_after = await _scan_composition_geometry(
+                {name: moment.after or moment.before for name, moment in moments.items()},
+                timestamp, z, x, y, tile_size, smooth, snow,
+            )
+            pad = geom_after.pad if geom.is_transparent else geom.pad
+            fractions = region_fractions(regions, moments, z, x, y, tile_size, pad)
+            geom = await asyncio.to_thread(
+                interpolate_geometry, geom, geom_after, fractions, (pairs, z, x, y, tile_size, smooth),
+            )
         tile_bytes, etag = await asyncio.to_thread(
             _present_and_hash, geom, color_scheme=color, fmt=ext, luts=(rain_lut, snow_lut),
         )
         tile_cache.put(present_key, CachedRender(data=tile_bytes, etag=etag))
 
-    timestamps = await _latest_timestamps_cached()
-    latest_ts = max(timestamps) if timestamps else None
-    max_age = 7200 if (latest_ts is not None and bracket[1] < latest_ts) else 300
+    final = all(moment.after is not None or moment.before.time == timestamp for moment in moments.values())
     return conditional_response(
         request=request,
         body=tile_bytes,
         etag=etag,
         content_type=_content_type(ext),
-        max_age=max_age,
+        max_age=7200 if final else 60,
         extra_headers={"X-Frame-Timestamp": str(timestamp)},
     )
 
