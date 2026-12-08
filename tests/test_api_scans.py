@@ -73,6 +73,14 @@ class TestRadarLatest:
         assert response.status_code == 200
         assert response.json() == {"region": "USCOMP", "time": start + 600}
 
+    def test_a_scan_new_only_elsewhere_ends_the_area_at_its_last_change(self, scans_client, monkeypatch):
+        client, start = scans_client
+        elsewhere = blob(6100)
+        elsewhere[500:600, 1000:1100] = 128
+        asyncio.run(routes.frame_store.add_frame(RadarFrame(timestamp=start + 1200, regions={"USCOMP": elsewhere})))
+        response = client.get("/v2/radar/latest", params={"lat": 37.0, "lon": -95.5})
+        assert response.json() == {"region": "USCOMP", "time": start + 600}
+
     def test_point_without_radar(self, scans_client):
         client, _ = scans_client
         assert client.get("/v2/radar/latest", params={"lat": -60.0, "lon": 0.0}).status_code == 404

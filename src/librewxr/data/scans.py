@@ -141,3 +141,16 @@ def region_at(scans: dict[str, list[RegionScan]], lat: float, lon: float, enable
         candidates[-1],
     )
     return owner.name
+
+
+def latest_change(area_scans: list[RegionScan], max_gap: int) -> int:
+    """When the rain over an area last changed, where a client ends its animation of that area.
+
+    A new scan of a region can repeat the previous one over an area - RRQPE
+    blends satellites, and the one over that area may not have refreshed -
+    and playing on to it would freeze the rain.  Rain that has not changed
+    for longer than ``max_gap`` is taken as static, such as ground clutter on
+    a dry day, and is current as of the last scan that still shows it.
+    """
+    last = area_scans[-1]
+    return last.time if last.last_seen - last.time <= max_gap else last.last_seen

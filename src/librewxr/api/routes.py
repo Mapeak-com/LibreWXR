@@ -40,8 +40,8 @@ from librewxr.colors.schemes import SCHEME_NAMES, capture_luts, current_version
 from librewxr.config import settings
 from librewxr.data.alerts_store import AlertEntry, ensure_valid_polygon
 from librewxr.data.lightning_store import LightningStore
-from librewxr.data.regions import RegionDef
-from librewxr.data.scans import RegionMoment, RegionScan, region_at, region_moment
+from librewxr.data.regions import REGIONS, RegionDef
+from librewxr.data.scans import RegionMoment, RegionScan, latest_change, region_at, region_moment
 from librewxr.data.store import FrameStore
 from librewxr.data.worker_pulse import (
     read_pipeline_pulse,
@@ -934,7 +934,7 @@ async def radar_latest(
     lat: float = Query(ge=-90, le=90),
     lon: float = Query(ge=-180, le=180),
 ) -> RadarLatest:
-    """When the rain at a point was last scanned.
+    """When the rain around a point last changed (see ``latest_change``).
 
     Each region scans and publishes at its own pace, so the newest listed
     moment can be newer than the data of the area a client is looking at;
@@ -946,7 +946,23 @@ async def radar_latest(
     name = region_at(scans, lat, lon, enabled_regions)
     if name is None:
         raise HTTPException(status_code=404, detail="No radar data at this point")
-    return RadarLatest(region=name, time=scans[name][-1].time)
+    x, y = _tile_containing(lat, lon, _LATEST_ZOOM)
+    area_scans = await asyncio.to_thread(tile_scans, REGIONS[name], scans[name], _LATEST_ZOOM, x, y)
+    return RadarLatest(region=name, time=latest_change(area_scans, settings.scan_max_gap_sec))
+
+
+# The zoom of the tile around a point that ``radar_latest`` reads: a few
+# hundred km, about the area a client looks at when it asks.
+_LATEST_ZOOM = 7
+
+
+def _tile_containing(lat: float, lon: float, z: int) -> tuple[int, int]:
+    """The web mercator tile at zoom ``z`` that holds a point."""
+    n = 2 ** z
+    lat_rad = math.radians(max(min(lat, 85.0511), -85.0511))
+    x = min(int((lon + 180.0) / 360.0 * n), n - 1)
+    y = min(int((1.0 - math.asinh(math.tan(lat_rad)) / math.pi) / 2.0 * n), n - 1)
+    return x, y
 
 
 async def _latest_timestamps_cached() -> list[int]:

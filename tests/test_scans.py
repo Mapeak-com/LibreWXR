@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from librewxr.data.scans import find_region_scans, rain_fingerprint, region_at, region_moment
+from librewxr.data.scans import find_region_scans, latest_change, rain_fingerprint, region_at, region_moment
 from librewxr.data.store import FrameStore, RadarFrame
 
 
@@ -80,6 +80,21 @@ class TestRegionMoment:
         scans = find_region_scans([frame(timestamp, A=rain(1)) for timestamp in range(0, 3601, 300)])["A"]
         assert region_moment(scans, 5000, 1800).before.time == 0
         assert region_moment(scans, 5500, 1800) is None
+
+
+class TestLatestChange:
+    def test_a_scan_that_repeats_the_last_change_is_not_played(self):
+        scans = find_region_scans([frame(0, A=rain(1)), frame(600, A=rain(2)), frame(1200, A=rain(2))])["A"]
+        assert latest_change(scans, 1800) == 600
+
+    def test_rain_static_for_longer_than_the_gap_is_current(self):
+        scans = find_region_scans([frame(timestamp, A=rain(1)) for timestamp in range(0, 3601, 600)])["A"]
+        assert latest_change(scans, 1800) == 3600
+
+    def test_without_rain_the_latest_scan(self):
+        empty = np.zeros((32, 32), dtype=np.uint8)
+        scans = find_region_scans([frame(0, A=empty), frame(600, A=empty.copy())])["A"]
+        assert latest_change(scans, 1800) == 600
 
 
 class TestRegionAt:
