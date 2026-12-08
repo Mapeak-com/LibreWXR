@@ -8,7 +8,7 @@
   <meta name="description" content="Plays the radar of the area in view the way a client would, to check its timing.">
   <link rel="icon" href="data:,">
   <title>LibreWXR Radar Player</title>
-  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@6.0.0/dist/maplibre-gl.css">
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@6.21.0/dist/maplibre-gl.css">
   <style>
     :root { color-scheme: light dark; --panel: rgba(255, 255, 255, 0.94); --text: #14202b; --muted: #5a6b78; --accent: #0f7b6c; }
     @media (prefers-color-scheme: dark) { :root { --panel: rgba(13, 20, 29, 0.94); --text: #edf4f8; --muted: #8b9ba9; --accent: #55d6be; } }
@@ -39,8 +39,8 @@
     </div>
   </div>
   <script type="module">
-    import * as maplibregl from "https://unpkg.com/maplibre-gl@6.0.0/dist/maplibre-gl.mjs";
-    maplibregl.setWorkerUrl("https://unpkg.com/maplibre-gl@6.0.0/dist/maplibre-gl-worker.mjs");
+    import * as maplibregl from "https://unpkg.com/maplibre-gl@6.21.0/dist/maplibre-gl.mjs";
+    maplibregl.setWorkerUrl("https://unpkg.com/maplibre-gl@6.21.0/dist/maplibre-gl-worker.mjs");
 
     const WINDOW_SECONDS = 30 * 60;
     const FRAME_MILLISECONDS = 200;
