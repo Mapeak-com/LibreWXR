@@ -54,6 +54,7 @@ from librewxr.data.lightning_store import LightningStore
 from librewxr.data.master_state import snapshot_state, write_state_snapshot
 from librewxr.data.nowcast import NowcastGenerator, NowcastStore
 from librewxr.data.storm_cells import StormCellGenerator, StormCellStore
+from librewxr.data.wind import WindFetcher, WindStore
 from librewxr.hooks import (
     HookRunner,
     lightning_event_env,
@@ -543,6 +544,16 @@ async def run_pipeline() -> None:
         else:
             logger.info("Lightning enabled but no GLM family enabled; fetch loop idle")
 
+    wind_fetcher = None
+    if settings.wind_enabled:
+        wind_fetcher = WindFetcher(
+            WindStore(cache_dir),
+            base_url=settings.wind_base_url,
+            interval_s=settings.wind_fetch_interval,
+        )
+        await wind_fetcher.start()
+        logger.info("Wind: ingest started (interval=%ds)", settings.wind_fetch_interval)
+
     await fetcher.start()
     logger.info("Pipeline running — Ctrl-C / SIGTERM to stop")
 
@@ -581,6 +592,8 @@ async def run_pipeline() -> None:
             await alerts_fetcher.close()
         if lightning_fetcher is not None:
             await lightning_fetcher.close()
+        if wind_fetcher is not None:
+            await wind_fetcher.close()
         # A hook started by the last cycle may still be running; let it finish
         # (its own timeout bounds the wait) before the stores it reads go away.
         for hook in (state_hook, nowcast_hook, lightning_hook):

@@ -42,6 +42,7 @@ from librewxr.data.alerts_store import AlertEntry, ensure_valid_polygon
 from librewxr.data.lightning_store import LightningStore
 from librewxr.data.regions import REGIONS, RegionDef
 from librewxr.data.scans import RegionMoment, RegionScan, latest_change, region_at, region_moment
+from librewxr.data.wind import WindStore
 from librewxr.data.store import FrameStore
 from librewxr.data.worker_pulse import (
     read_pipeline_pulse,
@@ -105,6 +106,9 @@ storm_cell_store = None  # StormCellStore | None
 # pipeline's on-disk artifact directly (see data/lightning_store.py).
 lightning_store: LightningStore | None = None
 lightning_enabled: bool = False
+# The pipeline's published wind files (see data/wind.py) - set by main.py
+# during startup, None when wind is disabled.
+wind_store: WindStore | None = None
 radar_cache = None  # RadarFrameCache | None
 radar_fetcher = None  # RadarFetcher | None
 tile_request_tracker: TileRequestTracker | None = None
@@ -2419,3 +2423,35 @@ async def get_lightning(
     )
 
     return build_lightning_geojson(strikes)
+
+
+@router.get("/v2/wind.json")
+async def wind_metadata() -> Response:
+    """The wind of the current hour: the address of its PNG and how to read its channels."""
+    if wind_store is None:
+        raise HTTPException(status_code=503, detail="Wind is disabled")
+    metadata = await asyncio.to_thread(wind_store.read_metadata)
+    if metadata is None:
+        raise HTTPException(status_code=503, detail="Wind is not available yet")
+    body = {**metadata, "host": settings.public_url.rstrip("/"), "path": f"/v2/wind/{metadata['time']}.png"}
+    return Response(
+        content=json.dumps(body),
+        media_type="application/json",
+        headers={"Cache-Control": "public, max-age=300"},
+    )
+
+
+@router.get("/v2/wind/{timestamp}.png")
+async def wind_png(timestamp: int) -> Response:
+    """The wind of one hour, u in the red channel and v in the green one; never changes once published."""
+    if wind_store is None:
+        raise HTTPException(status_code=503, detail="Wind is disabled")
+    try:
+        png = await asyncio.to_thread(wind_store.png_path(timestamp).read_bytes)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Wind not found")
+    return Response(
+        content=png,
+        media_type="image/png",
+        headers={"Cache-Control": "public, max-age=86400, immutable"},
+    )

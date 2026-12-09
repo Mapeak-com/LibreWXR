@@ -107,5 +107,6 @@ markers = [
     "mcp: MCP server tool and transport tests",
     "storm_cells: Storm-cell detection, store, and overlay tests",
     "lightning: GOES GLM lightning store, fetcher, and overlay tests",
+    "wind: ECMWF open-data wind fetch, files, and routes tests",
     "websocket: WebSocket push channel tests",
 ]

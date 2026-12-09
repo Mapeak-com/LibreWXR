@@ -500,6 +500,15 @@ GET /v2/lightning?bbox=west,south,east,north
 
 Returns recent lightning strikes as a GeoJSON `FeatureCollection` of `Point` features, each carrying `utc`, `energy` (joules for GOES GLM; flash radiance in mW·m⁻²·sr⁻¹ for Meteosat-12), and `satellite` (`goes18` / `goes19` / `meteosat12`) properties. With no parameters it returns the last 30 minutes; the full 2-hour retention is available via `minutes=120`. `lat` + `lon` (with optional `radius_km`, default 25) returns strikes within distance of the point; `bbox=west,south,east,north` returns strikes inside the rectangle. `minutes` sets the lookback window (clamped to the 2-hour retention) and `limit` caps the results newest-first (default: the full window). Returns `503` when lightning is disabled. Prefer `bbox` or point + `radius_km` during severe outbreaks, and `limit` to cap a large window.
 
+#### Wind (LibreWXR extension)
+
+```
+GET /v2/wind.json
+GET /v2/wind/{time}.png
+```
+
+`/v2/wind.json` describes the 10 m wind of the current hour: its `time`, the `path` of its PNG (relative to `host`), the forecast `run` it comes from, and how to read the PNG - `width` x `height` points every `resolution` degrees from `west` / `north`, with u (eastward) in the red channel and v (northward) in the green one, both mapped linearly from `min`..`max` m/s to 0..255. A PNG never changes once published. Returns `503` when wind is disabled or not fetched yet.
+
 #### WebSocket (LibreWXR extension)
 
 ```
@@ -722,6 +731,10 @@ Layered ahead of IFS via specificity-first dispatch (see the [Regional NWP chain
 
 - Lightning: NOAA GOES-R Geostationary Lightning Mapper (GLM) — flash points from GOES-East + GOES-West, ingested from anonymous NOAA NODD S3 as an optional `?lightning=` radar-tile overlay and served through the MCP `get_recent_lightning` tool and the `/v2/lightning` GeoJSON endpoint (no-args 30-minute default window, or `lat` + `lon` + `radius_km`, or `bbox`; the full 2-hour retention is `minutes=120`). Tiles replay each frame's strikes - every frame draws the strikes from its own 10-minute slot window, and the 2-hour retention matches the radar frame history. US public domain; attribution requested-not-required. See [docs/lightning.md](docs/lightning.md) for the full guide.
 - Lightning: [EUMETSAT MTG Lightning Imager (LI)](https://user.eumetsat.int/resources/user-guides/mtg-li-level-2-data-guide) — Meteosat-12 (MTG-I1) L2 flash points from the [EUMETSAT Data Store](https://data.eumetsat.int), covering Europe, Africa, the Atlantic, and the western Indian Ocean (~79°N–79°S). The project's one deliberate API-key exception to its anonymous-access rule: free account registration plus an API key pair (`LIBREWXR_LIGHTNING_EUMETSAT_API_KEY` / `LIBREWXR_LIGHTNING_EUMETSAT_API_SECRET`) enables the family — without credentials it stays off and the instance runs fully anonymous. Licensed [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/); attribution required on redistribution: "Contains modified EUMETSAT Meteosat data 2026". See [docs/lightning.md](docs/lightning.md).
+
+### Wind
+
+- **ECMWF IFS open data** at [data.ecmwf.int](https://www.ecmwf.int/en/forecasts/datasets/open-data) — the 10 m wind of the 3-hourly 0.25 degree forecasts, blended to the current hour for `/v2/wind.json`. Licensed [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/).
 
 ### Weather alerts
 

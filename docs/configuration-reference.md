@@ -26,6 +26,7 @@ This document is the **full** reference for every setting LibreWXR understands. 
 - [Nowcasting](#nowcasting)
 - [Storm-Cell Detection](#storm-cell-detection)
 - [Lightning](#lightning)
+- [Wind](#wind)
 - [Satellite (GMGSI)](#satellite-gmgsi)
 - [Weather Alerts (WMO CAP)](#weather-alerts-wmo-cap)
 - [Persistent Cache](#persistent-cache)
@@ -1579,6 +1580,39 @@ Presentational cap on the number of flashes drawn per tile. When a tile holds mo
 |---|---|
 | **Default** | `1000` |
 | **Type** | integer |
+
+---
+
+## Wind
+
+The 10 m wind of the current hour for wind-particle overlays, served at `/v2/wind.json`. The pipeline downloads only the `10u` and `10v` fields of the two [ECMWF IFS open-data](https://www.ecmwf.int/en/forecasts/datasets/open-data) forecast steps around the hour (3-hourly, 0.25 degrees, about 1.5 MB in all, located through each file's `.index`), blends them to the hour and publishes a 0.5 degree PNG under `<cache_dir>/wind/`. ECMWF open data is CC BY 4.0.
+
+### `LIBREWXR_WIND_ENABLED`
+
+Fetch and serve the wind. When disabled the routes return `503`.
+
+| | |
+|---|---|
+| **Default** | `true` |
+| **Type** | boolean |
+
+### `LIBREWXR_WIND_FETCH_INTERVAL`
+
+Seconds between checks for a new hour. A check costs nothing when the current hour is already published, and a shorter interval publishes a new hour sooner after it starts.
+
+| | |
+|---|---|
+| **Default** | `600` |
+| **Type** | integer |
+
+### `LIBREWXR_WIND_BASE_URL`
+
+Where the ECMWF open-data forecasts are read from, the folder holding the `YYYYMMDD/HHz/` run folders. Set it to an open-data mirror, such as `https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com`, to read from there instead.
+
+| | |
+|---|---|
+| **Default** | `https://data.ecmwf.int/forecasts` |
+| **Type** | string |
 
 ---
 

@@ -7,8 +7,9 @@ Every region scans and publishes at its own pace, so whether the animation
 moves smoothly and how fresh its last moment is depends on where one looks.
 ``radar_player.html`` plays the moments of ``weather-maps.json`` up to the
 latest scan of the region under the map centre (``/v2/radar/latest``) and
-shows that region and the age of its data.  It loads MapLibre and the base
-map from public CDNs, like the dashboard's map does.
+shows that region and the age of its data, with particles moving along the
+wind of ``/v2/wind.json`` over it.  It loads MapLibre and the base map from
+public CDNs, like the dashboard's map does.
 
 The router is only included when ``settings.radar_player_enabled`` is true.
 """

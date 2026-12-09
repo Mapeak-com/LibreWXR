@@ -14,6 +14,7 @@
     @media (prefers-color-scheme: dark) { :root { --panel: rgba(13, 20, 29, 0.94); --text: #edf4f8; --muted: #8b9ba9; --accent: #55d6be; } }
     html, body { margin: 0; height: 100%; background: #0d141d; font: 14px/1.4 system-ui, sans-serif; color: var(--text); }
     #map { position: absolute; inset: 0; }
+    #wind { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
     .panel { position: absolute; left: 12px; right: 12px; bottom: 44px; max-width: 640px; margin: 0 auto; padding: 10px 14px;
       background: var(--panel); border-radius: 12px; box-shadow: 0 2px 12px rgba(0, 0, 0, 0.3); display: grid; gap: 6px; }
     .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
@@ -27,6 +28,7 @@
 </head>
 <body>
   <div id="map"></div>
+  <canvas id="wind"></canvas>
   <div class="panel">
     <div class="row">
       <button id="play" type="button">Pause</button>
@@ -36,6 +38,7 @@
     <div class="row muted">
       <span id="area" class="grow">Loading...</span>
       <label><input id="all" type="checkbox"> All listed moments</label>
+      <label><input id="windToggle" type="checkbox" checked> Wind</label>
     </div>
   </div>
   <script type="module">
@@ -46,6 +49,10 @@
     const FRAME_MILLISECONDS = 200;
     const HOLD_LAST_MILLISECONDS = 1500;
     const COLOR_SCHEME = 2;
+    const WIND_PARTICLES = 3000;
+    const WIND_PARTICLE_FRAMES = 80;
+    const WIND_PIXELS_PER_METER_PER_SECOND = 0.12;
+    const WIND_TRAIL_FADE = 0.92;
 
     const map = new maplibregl.Map({
       container: "map",
@@ -67,6 +74,12 @@
     let index = 0;
     let playing = true;
     let shownAt = 0;
+    let wind = null;
+    let particles = [];
+
+    const windCanvas = document.getElementById("wind");
+    const windContext = windCanvas.getContext("2d");
+    const windToggle = document.getElementById("windToggle");
 
     function formatTime(seconds) {
       return new Date(seconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -140,8 +153,90 @@
       areaLabel.textContent = `${latest.region}: latest scan ${formatTime(latest.time)} (${minutes} min ago) - newest listed ${formatTime(newest)}`;
     }
 
+    /** The wind of the current hour, decoded once per hour: u in the red channel, v in the green one */
+    async function loadWind() {
+      const response = await fetch("v2/wind.json");
+      if (!response.ok) {
+        return;
+      }
+      const metadata = await response.json();
+      if (wind?.metadata.time === metadata.time) {
+        return;
+      }
+      const image = new Image();
+      image.crossOrigin = "anonymous";
+      image.src = `${metadata.host}${metadata.path}`;
+      await image.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = metadata.width;
+      canvas.height = metadata.height;
+      const context = canvas.getContext("2d", { willReadFrequently: true });
+      context.drawImage(image, 0, 0);
+      wind = { metadata, pixels: context.getImageData(0, 0, metadata.width, metadata.height).data };
+    }
+
+    function windComponent(channel, column, row) {
+      const { metadata, pixels } = wind;
+      const wrapped = ((column % metadata.width) + metadata.width) % metadata.width;
+      const clamped = Math.max(0, Math.min(metadata.height - 1, row));
+      return metadata.min + pixels[(clamped * metadata.width + wrapped) * 4 + channel] / 255 * (metadata.max - metadata.min);
+    }
+
+    /** The wind at a point, interpolated between the four grid points around it */
+    function windAt(lngLat) {
+      const { metadata } = wind;
+      const x = (lngLat.lng - metadata.west) / metadata.resolution;
+      const y = (metadata.north - lngLat.lat) / metadata.resolution;
+      const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
+      const sample = channel =>
+        windComponent(channel, x0, y0) * (1 - fx) * (1 - fy) + windComponent(channel, x0 + 1, y0) * fx * (1 - fy) +
+        windComponent(channel, x0, y0 + 1) * (1 - fx) * fy + windComponent(channel, x0 + 1, y0 + 1) * fx * fy;
+      return [sample(0), sample(1)];
+    }
+
+    function newParticle() {
+      return { x: Math.random() * windCanvas.clientWidth, y: Math.random() * windCanvas.clientHeight, age: Math.floor(Math.random() * WIND_PARTICLE_FRAMES) };
+    }
+
+    function resetParticles() {
+      const ratio = window.devicePixelRatio || 1;
+      windCanvas.width = windCanvas.clientWidth * ratio;
+      windCanvas.height = windCanvas.clientHeight * ratio;
+      windContext.setTransform(ratio, 0, 0, ratio, 0, 0);
+      particles = Array.from({ length: WIND_PARTICLES }, newParticle);
+    }
+
+    /** Moves every particle along the wind in screen pixels, which keeps the direction right since the map is conformal */
+    function drawWind() {
+      requestAnimationFrame(drawWind);
+      const width = windCanvas.clientWidth, height = windCanvas.clientHeight;
+      if (wind == null || !windToggle.checked || map.isMoving()) {
+        windContext.clearRect(0, 0, width, height);
+        return;
+      }
+      windContext.globalCompositeOperation = "destination-in";
+      windContext.fillStyle = `rgba(0, 0, 0, ${WIND_TRAIL_FADE})`;
+      windContext.fillRect(0, 0, width, height);
+      windContext.globalCompositeOperation = "source-over";
+      windContext.lineWidth = 1.5;
+      for (const particle of particles) {
+        const [u, v] = windAt(map.unproject([particle.x, particle.y]));
+        const x = particle.x + u * WIND_PIXELS_PER_METER_PER_SECOND;
+        const y = particle.y - v * WIND_PIXELS_PER_METER_PER_SECOND;
+        windContext.strokeStyle = `hsla(${200 - 200 * Math.min(Math.hypot(u, v) / 20, 1)}, 85%, 40%, 0.9)`;
+        windContext.beginPath();
+        windContext.moveTo(particle.x, particle.y);
+        windContext.lineTo(x, y);
+        windContext.stroke();
+        Object.assign(particle, { x, y, age: particle.age + 1 });
+        if (particle.age > WIND_PARTICLE_FRAMES || x < 0 || y < 0 || x > width || y > height) {
+          Object.assign(particle, newParticle(), { age: 0 });
+        }
+      }
+    }
+
     async function refresh() {
-      await Promise.all([loadListing(), loadLatest()]);
+      await Promise.all([loadListing(), loadLatest(), loadWind().catch(() => null)]);
       describeArea();
       showFrames(selectFrames());
     }
@@ -167,6 +262,10 @@
     map.on("load", () => {
       refresh();
       map.on("moveend", refresh);
+      map.on("moveend", resetParticles);
+      window.addEventListener("resize", resetParticles);
+      resetParticles();
+      drawWind();
       setInterval(refresh, 60 * 1000);
       setInterval(() => canAdvance() && showFrame((index + 1) % frames.length), FRAME_MILLISECONDS);
     });

@@ -101,6 +101,7 @@ src/librewxr/
     lightning_fetcher.py   # Multi-family lightning fetch loop (GOES GLM + EUMETSAT MTG LI; pipeline-owned, clock-aligned)
     lightning_eumetsat.py  # MTG LI (Meteosat-12) flash source for the coordinator (EUMETSAT Data Store, API key)
     lightning_store.py    # Flash-point store (on-disk artifact handoff, no state.json section)
+    wind.py          # 10 m wind of the current hour from ECMWF open data (pipeline-owned fetch loop; <cache_dir>/wind/ PNG + wind.json handoff, no state.json section)
     palette_fetcher.py    # External color-palette resolution (pipeline-owned; <cache_dir>/palettes/ artifact + state.json palette section)
     master_state.py  # Multi-worker state.json snapshot
     retry.py         # Backoff helper
@@ -249,6 +250,11 @@ All config via `LIBREWXR_*` env vars or `.env` file. Settings defined in `src/li
 - `LIBREWXR_LIGHTNING_FETCH_INTERVAL`: clock-aligned lightning fetch cadence, seconds (default 300)
 - `LIBREWXR_LIGHTNING_MAX_AGE`: seconds of held flash history (default 7200 = 2 h, matching the radar frame history so every past frame keeps its lightning slot; the store's RAM ceiling scales at 500k points per 30 min, 2,000,000 at this default)
 - `LIBREWXR_LIGHTNING_MAX_DRAW_PER_TILE`: presentational strongest-by-energy draw cap per tile (default 1000); the store always holds every flash in the window
+
+**Wind:**
+- `LIBREWXR_WIND_ENABLED`: fetch the 10 m wind of the current hour from ECMWF IFS open data and serve it at `/v2/wind.json` (default true)
+- `LIBREWXR_WIND_FETCH_INTERVAL`: seconds between checks for a new hour (default 600)
+- `LIBREWXR_WIND_BASE_URL`: ECMWF open-data base URL or a mirror of it (default `https://data.ecmwf.int/forecasts`)
 
 **Alerts:**
 - `LIBREWXR_ALERTS_ENABLED`: WMO CAP weather alerts toggle

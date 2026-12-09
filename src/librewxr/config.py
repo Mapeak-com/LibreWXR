@@ -585,6 +585,11 @@ class Settings(BaseSettings):
     lightning_fetch_interval: int = 300      # LIBREWXR_LIGHTNING_FETCH_INTERVAL (seconds)
     lightning_max_age: int = 7200           # LIBREWXR_LIGHTNING_MAX_AGE (seconds; 7200 = 2 h, matching the radar frame history)
     lightning_max_draw_per_tile: int = 1000 # LIBREWXR_LIGHTNING_MAX_DRAW_PER_TILE
+    # 10 m wind of the current hour (see data/wind.py), from ECMWF IFS open
+    # data, served at /v2/wind.json for wind-particle overlays.
+    wind_enabled: bool = True               # LIBREWXR_WIND_ENABLED
+    wind_fetch_interval: int = 600          # LIBREWXR_WIND_FETCH_INTERVAL (seconds between checks for a new hour)
+    wind_base_url: str = "https://data.ecmwf.int/forecasts"  # LIBREWXR_WIND_BASE_URL (or an ECMWF open-data mirror)
     # External hooks (see hooks.py): operator commands the data pipeline runs
     # when a handoff file is complete, so a post-processing or mirroring
     # script outside LibreWXR needs no poller.  Shell-style command lines
