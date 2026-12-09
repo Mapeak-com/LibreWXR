@@ -346,6 +346,30 @@ class RadarFetcher:
                 time.time() - cycle_start, boundary_iso, nowcast_s, cells_s,
             )
             release_memory()
+            await self._catch_up(next_boundary + interval // 2)
+
+    async def _catch_up(self, at: float) -> None:
+        """Fetches again at ``at``, halfway to the next cycle, what the cycle could not get yet.
+
+        Sources publish late - IMS 5 to 10 min after a scan's time - so a scan
+        that just missed a cycle would wait a whole interval for the next.
+        Only the slots the cycle would retry are fetched: those missing a
+        region or holding a carried copy of one, within the retry window.
+        The post-fetch steps run, and the render workers hear of it, only
+        when a scan came in.
+        """
+        await asyncio.sleep(max(at - time.time(), 0.0))
+        scans = self._store.region_scans()
+        try:
+            await self._fetch_all_frames(auxiliary=False)
+            if self._store.region_scans() is scans:
+                return
+            await self._run_nowcast()
+            await self._run_storm_cells()
+            await self._run_forecast()
+            asyncio.create_task(self._fire_cycle_complete("catch-up"))
+        except Exception:
+            logger.exception("Error in catch-up fetch")
 
     async def _fire_cycle_complete(self, reason: str = "cycle") -> None:
         """Coalesced invocation of the on_cycle_complete hook.
@@ -646,8 +670,11 @@ class RadarFetcher:
         if new_frames:
             await self._fire_cycle_complete("satellite")
 
-    async def _fetch_all_frames(self) -> None:
+    async def _fetch_all_frames(self, auxiliary: bool = True) -> None:
         """Fetch frames for all enabled regions to fill the store.
+
+        ``auxiliary`` also fetches the NWP and satellite grids alongside,
+        which the mid-interval catch-up leaves to the next full cycle.
 
         Timestamps are aligned to ``fetch_interval`` boundaries (e.g. every
         10 minutes on the :x0 mark) so frames land on clean clock positions
@@ -665,7 +692,7 @@ class RadarFetcher:
         # ``_fetch_initial`` path overlaps the same way (the attribute
         # defaults to 0.0 before the first cycle).
         _nwp_start = time.monotonic()
-        nwp_task = asyncio.create_task(self._fetch_auxiliary_grids())
+        nwp_task = asyncio.create_task(self._fetch_auxiliary_grids()) if auxiliary else None
         try:
             interval = settings.fetch_interval
             interval_min = interval // 60
@@ -736,16 +763,17 @@ class RadarFetcher:
             # succeeded, the NWP exception re-raises exactly as the old
             # sequential await did.
             radar_exc = sys.exc_info()[0]
-            try:
-                await nwp_task
-            except Exception:
-                if radar_exc is not None:
-                    logger.exception(
-                        "NWP auxiliary fetch failed (radar path also failed)"
-                    )
-                else:
-                    raise
-            self._last_nwp_phase_s = time.monotonic() - _nwp_start
+            if nwp_task is not None:
+                try:
+                    await nwp_task
+                except Exception:
+                    if radar_exc is not None:
+                        logger.exception(
+                            "NWP auxiliary fetch failed (radar path also failed)"
+                        )
+                    else:
+                        raise
+                self._last_nwp_phase_s = time.monotonic() - _nwp_start
 
         # Per-stage cycle breakdown.  Timing is guaranteed on this path
         # (the finally block above always awaits the NWP task), so no

@@ -851,3 +851,45 @@ class TestRadarFetchTimeout:
             for r in caplog.records
             if r.levelno >= logging.WARNING
         )
+
+
+class _CountingGenerator:
+    def __init__(self):
+        self.runs = 0
+
+    def generate(self):
+        self.runs += 1
+
+
+class TestCatchUp:
+    """The mid-interval fetch of what the cycle could not get yet."""
+
+    def _fetcher(self, tmp_path, fetch):
+        store = FrameStore(max_frames=12)
+        region = RegionDef(name="TESTREG", west=0.0, east=1.0, south=0.0, north=1.0, pixel_size=0.1, group="TEST")
+        fetcher, _ = _build_fetcher(store, TileCache(max_mb=1), RadarFrameCache(tmp_path), region)
+        fetcher._storm_cell_generator = None
+        fetcher._forecast_generator = _CountingGenerator()
+
+        async def fake_fetch_all_frames(auxiliary=True):
+            assert auxiliary is False
+            await fetch(store)
+
+        fetcher._fetch_all_frames = fake_fetch_all_frames
+        return fetcher
+
+    async def test_reruns_the_post_fetch_steps_when_a_scan_came_in(self, tmp_path):
+        async def new_scan(store):
+            await store.add_frame(RadarFrame(timestamp=1_796_820_000, regions={"TESTREG": np.full((10, 10), 100, dtype=np.uint8)}))
+
+        fetcher = self._fetcher(tmp_path, new_scan)
+        await fetcher._catch_up(0)
+        assert fetcher._forecast_generator.runs == 1
+
+    async def test_does_nothing_more_when_no_scan_came_in(self, tmp_path):
+        async def nothing(store):
+            return None
+
+        fetcher = self._fetcher(tmp_path, nothing)
+        await fetcher._catch_up(0)
+        assert fetcher._forecast_generator.runs == 0
