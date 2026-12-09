@@ -906,12 +906,16 @@ async def build_weather_maps_response() -> WeatherMapsResponse:
             if latest_past is None or ts > latest_past
         ]
     if forecast_store is not None and settings.interpolation_step_sec > 0 and timestamps:
+        # The last forecast step can reach a whole step past now plus the
+        # forecast, so the listing stops at now plus the forecast; the
+        # minutes before it are drawn between the steps around them.
         _, forecast_end = await asyncio.to_thread(forecast_store.version)
         step = settings.interpolation_step_sec
+        listed_until = min(forecast_end, int(time.time()) + settings.forecast_sec)
         listed_nowcast = {moment.time for moment in nowcast}
         nowcast += [
             RadarTimestamp(time=ts, path=f"/v2/radar/{ts}")
-            for ts in regular_timestamps(max(timestamps) + step, forecast_end, step)
+            for ts in regular_timestamps(max(timestamps) + step, listed_until, step)
             if ts not in listed_nowcast
         ]
 

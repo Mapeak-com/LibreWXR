@@ -128,6 +128,16 @@ class TestForecast:
         assert step.content == forecast.content
         assert "max-age=60" in step.headers["cache-control"]
 
+    def test_lists_no_further_than_the_forecast_past_now(self, forecast_client, tmp_path):
+        client, start = forecast_client
+        store = ForecastStore(tmp_path / "far")
+        index = ForecastGenerator(routes.frame_store, store, None).generate(now=start + 3000)
+        routes.forecast_store = store
+        routes._scans_with_forecast_cache = None
+        nowcast = client.get("/public/weather-maps.json").json()["radar"]["nowcast"]
+        assert nowcast[-1]["time"] <= time.time() + settings.forecast_sec
+        assert nowcast[-1]["time"] < index["end"]
+
     def test_nothing_past_the_forecast(self, forecast_client):
         client, start = forecast_client
         assert client.get(f"/v2/radar/{start + 1500}/{TILE}").status_code == 404
