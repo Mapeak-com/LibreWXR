@@ -30,7 +30,7 @@ from librewxr.api.metrics import router as metrics_router
 from librewxr.api.tile_history import router as tile_history_router
 from librewxr.colors import schemes
 from librewxr.colors.schemes import apply_external_table
-from librewxr.config import resolve_cache_dir, settings
+from librewxr.config import resolve_cache_dir, resolve_volatile_dir, settings
 from librewxr.data.coverage import (
     build_coverage_masks,
     build_feather_masks,
@@ -47,6 +47,7 @@ from librewxr.data.nowcast import NowcastStore
 from librewxr.data.lightning_store import LightningStore
 from librewxr.data.palette_fetcher import palette_artifact_bytes
 from librewxr.data.storm_cells import StormCellStore
+from librewxr.data.forecast import ForecastStore
 from librewxr.data.wind import WindStore
 from librewxr.data.nwp_source import NWPChain
 from librewxr.data.precip_mask import PrecipMaskStore
@@ -776,6 +777,9 @@ async def _render_only_lifespan(app: FastAPI):
     routes.lightning_store = lightning_store
     routes.lightning_enabled = settings.lightning_enabled
     routes.wind_store = WindStore(cache_dir) if settings.wind_enabled else None
+    routes.forecast_store = (
+        ForecastStore(resolve_volatile_dir(settings) or cache_dir) if settings.forecast_sec > 0 else None
+    )
     routes.tile_request_tracker = tile_request_tracker
     routes.start_time = time.time()
     routes.enabled_regions = enabled

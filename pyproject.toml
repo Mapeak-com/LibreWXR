@@ -108,5 +108,6 @@ markers = [
     "storm_cells: Storm-cell detection, store, and overlay tests",
     "lightning: GOES GLM lightning store, fetcher, and overlay tests",
     "wind: ECMWF open-data wind fetch, files, and routes tests",
+    "forecast: Per-region radar forecast motion, steps, and files tests",
     "websocket: WebSocket push channel tests",
 ]

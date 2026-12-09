@@ -85,6 +85,7 @@ class RadarFetcher:
         satellite_contributions: list[SatelliteContribution] | None = None,
         nowcast_generator=None,
         storm_cell_generator=None,
+        forecast_generator=None,
         radar_cache=None,
         on_cycle_complete: Callable[[], Awaitable[None] | None] | None = None,
     ):
@@ -109,6 +110,7 @@ class RadarFetcher:
         )
         self._nowcast_generator = nowcast_generator
         self._storm_cell_generator = storm_cell_generator
+        self._forecast_generator = forecast_generator
         self._radar_cache = radar_cache
         self._on_cycle_complete = on_cycle_complete
         # Coalescer state for the cycle-complete dump (see
@@ -295,6 +297,7 @@ class RadarFetcher:
             _sc_start = time.monotonic()
             await self._run_storm_cells()
             cells_s = time.monotonic() - _sc_start
+            await self._run_forecast()
             # Fire-and-forget: the dump runs at the trailing edge of the
             # debounce window in the background, so the fetch loop is not
             # stalled and the imminent cycle-end trigger folds into this
@@ -329,6 +332,7 @@ class RadarFetcher:
                 _sc_start = time.monotonic()
                 await self._run_storm_cells()
                 cells_s = time.monotonic() - _sc_start
+                await self._run_forecast()
                 # Fire-and-forget (see initial-backfill site): the dump
                 # lands at the trailing edge of the window without stalling
                 # the loop, and any satellite completion inside the window
@@ -497,6 +501,7 @@ class RadarFetcher:
         )
         await self._run_nowcast()
         await self._run_storm_cells()
+        await self._run_forecast()
 
     async def _run_nowcast(self) -> None:
         """Trigger nowcast generation if enabled."""
@@ -513,6 +518,14 @@ class RadarFetcher:
                 await self._storm_cell_generator.generate()
             except Exception:
                 logger.exception("Storm-cell detection failed")
+
+    async def _run_forecast(self) -> None:
+        """Forecast every region past its latest scan, if enabled."""
+        if self._forecast_generator is not None:
+            try:
+                await asyncio.to_thread(self._forecast_generator.generate)
+            except Exception:
+                logger.exception("Forecast generation failed")
 
     async def _fetch_auxiliary_grids(self) -> None:
         """Fetch every enabled NWP grid and kick off background satellite fetches.

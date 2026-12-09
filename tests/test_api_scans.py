@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from librewxr.api import routes
 from librewxr.config import settings
 from librewxr.data.store import FrameStore, RadarFrame
+from librewxr.data.forecast import ForecastGenerator, ForecastStore
 from librewxr.tiles.cache import TileCache
 from librewxr.tiles.coordinates import COMPOSITE_HEIGHT, COMPOSITE_WIDTH
 
@@ -42,6 +43,18 @@ def scans_client(monkeypatch):
     app.include_router(routes.router)
     with TestClient(app, raise_server_exceptions=False) as client:
         yield client, start
+
+
+@pytest.fixture
+def forecast_client(scans_client, tmp_path, monkeypatch):
+    """The region of ``scans_client`` forecast 10 min past its latest scan."""
+    client, start = scans_client
+    monkeypatch.setattr(settings, "forecast_sec", 600)
+    store = ForecastStore(tmp_path)
+    ForecastGenerator(routes.frame_store, store, None).generate(now=start + 600)
+    monkeypatch.setattr(routes, "forecast_store", store)
+    monkeypatch.setattr(routes, "_scans_with_forecast_cache", None)
+    return client, start
 
 
 class TestScanListing:
@@ -84,3 +97,37 @@ class TestRadarLatest:
     def test_point_without_radar(self, scans_client):
         client, _ = scans_client
         assert client.get("/v2/radar/latest", params={"lat": -60.0, "lon": 0.0}).status_code == 404
+
+
+class TestForecast:
+    def test_lists_every_minute_of_the_forecast(self, forecast_client):
+        client, start = forecast_client
+        nowcast = client.get("/public/weather-maps.json").json()["radar"]["nowcast"]
+        assert [entry["time"] for entry in nowcast] == list(range(start + 660, start + 1201, 60))
+
+    def test_draws_the_rain_past_the_latest_scan(self, forecast_client):
+        client, start = forecast_client
+        latest = client.get(f"/v2/radar/{start + 600}/{TILE}")
+        forecast = client.get(f"/v2/radar/{start + 900}/{TILE}")
+        assert forecast.status_code == 200
+        assert forecast.content != latest.content
+        assert "max-age=60" in forecast.headers["cache-control"]
+
+    def test_every_forecast_minute_differs(self, forecast_client):
+        client, start = forecast_client
+        tiles = [client.get(f"/v2/radar/{start + offset}/{TILE}").content for offset in range(600, 1201, 60)]
+        assert all(a != b for a, b in zip(tiles, tiles[1:]))
+
+    def test_draws_a_forecast_step_that_falls_on_a_stored_frame(self, forecast_client):
+        client, start = forecast_client
+        forecast = client.get(f"/v2/radar/{start + 1200}/{TILE}")
+        asyncio.run(routes.frame_store.add_frame(RadarFrame(timestamp=start + 1200, regions={})))
+        routes._latest_ts_cache = None
+        step = client.get(f"/v2/radar/{start + 1200}/{TILE}")
+        assert step.status_code == 200
+        assert step.content == forecast.content
+        assert "max-age=60" in step.headers["cache-control"]
+
+    def test_nothing_past_the_forecast(self, forecast_client):
+        client, start = forecast_client
+        assert client.get(f"/v2/radar/{start + 1500}/{TILE}").status_code == 404

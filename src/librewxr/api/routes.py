@@ -9,6 +9,7 @@ import os
 import pathlib
 import re
 import time
+from collections.abc import Mapping
 
 import psutil
 from PIL import Image
@@ -42,6 +43,7 @@ from librewxr.data.alerts_store import AlertEntry, ensure_valid_polygon
 from librewxr.data.lightning_store import LightningStore
 from librewxr.data.regions import REGIONS, RegionDef
 from librewxr.data.scans import RegionMoment, RegionScan, latest_change, region_at, region_moment
+from librewxr.data.forecast import ForecastStore
 from librewxr.data.wind import WindStore
 from librewxr.data.store import FrameStore
 from librewxr.data.worker_pulse import (
@@ -109,6 +111,9 @@ lightning_enabled: bool = False
 # The pipeline's published wind files (see data/wind.py) - set by main.py
 # during startup, None when wind is disabled.
 wind_store: WindStore | None = None
+# The pipeline's forecast scans (see data/forecast.py) - set by main.py
+# during startup, None when the forecast is disabled.
+forecast_store: ForecastStore | None = None
 radar_cache = None  # RadarFrameCache | None
 radar_fetcher = None  # RadarFetcher | None
 tile_request_tracker: TileRequestTracker | None = None
@@ -899,6 +904,15 @@ async def build_weather_maps_response() -> WeatherMapsResponse:
             RadarTimestamp(time=ts, path=f"/v2/radar/{ts}")
             for ts in nc_timestamps
             if latest_past is None or ts > latest_past
+        ]
+    if forecast_store is not None and settings.interpolation_step_sec > 0 and timestamps:
+        _, forecast_end = await asyncio.to_thread(forecast_store.version)
+        step = settings.interpolation_step_sec
+        listed_nowcast = {moment.time for moment in nowcast}
+        nowcast += [
+            RadarTimestamp(time=ts, path=f"/v2/radar/{ts}")
+            for ts in regular_timestamps(max(timestamps) + step, forecast_end, step)
+            if ts not in listed_nowcast
         ]
 
     infrared = []
@@ -1748,9 +1762,16 @@ async def radar_tile(
 
 async def _scan_composition_geometry(
     side: dict[str, RegionScan], timestamp: int,
-    z: int, x: int, y: int, tile_size: int, smooth: bool, snow: bool,
+    z: int, x: int, y: int, tile_size: int, smooth: bool, snow: bool, forecast: bool = False,
 ) -> TileGeometry:
-    """The cached geometry of a tile drawn from one scan of each region, composited the way the radar route does."""
+    """The cached geometry of a tile drawn from one scan of each region, composited the way the radar route does.
+
+    The precipitation mask of ``timestamp`` describes the stored frame, so a
+    ``forecast`` composition is drawn without it - over a region that
+    publishes late, the stored frame has none of the rain its forecast moves
+    in, and the mask would blank the tile.
+    """
+    mask = None if forecast else precip_mask
     has_nwp = nwp_chain is not None and nwp_chain.has_data()
     geom_key = (
         "scans", tuple(sorted((name, scan.time, scan.fingerprint) for name, scan in side.items())),
@@ -1761,7 +1782,7 @@ async def _scan_composition_geometry(
         return geom
     frame_regions = {name: scan.data for name, scan in side.items()}
     label = transparent_fast_path_label(
-        frame_regions, z, x, y, enabled_regions, nwp_chain, precip_mask, timestamp, None,
+        frame_regions, z, x, y, enabled_regions, nwp_chain, mask, timestamp, None,
     )
     if label is not None:
         geom = TileGeometry.transparent(tile_size, fast_path=label)
@@ -1777,10 +1798,61 @@ async def _scan_composition_geometry(
             enabled_regions=enabled_regions,
             frame_timestamp=timestamp,
             nowcast_blend=None,
-            precip_mask=precip_mask,
+            precip_mask=mask,
         )
     tile_cache.put(geom_key, geom)
     return geom
+
+
+class _ScansWithForecast(Mapping):
+    """Every region's real scans followed by its forecast scans past them, merged when a tile first asks for the region.
+
+    A forecast step at or before a region's latest real scan is dropped - the
+    pipeline forecast from an older scan than the one now stored.  Merging
+    on demand keeps the forecasts of regions no one looks at deflated.
+    """
+
+    def __init__(self, scans: dict[str, list[RegionScan]], store: ForecastStore):
+        self._scans = scans
+        self._store = store
+        self._merged: dict[str, list[RegionScan]] = {}
+
+    def __getitem__(self, name: str) -> list[RegionScan]:
+        if name not in self._merged:
+            real = self._scans[name]
+            steps = self._store.region_steps(name) if real else []
+            self._merged[name] = real + [step for step in steps if step.time > real[-1].time]
+        return self._merged[name]
+
+    def __iter__(self):
+        return iter(self._scans)
+
+    def __len__(self) -> int:
+        return len(self._scans)
+
+
+_scans_with_forecast_cache: tuple[tuple, Mapping, int] | None = None
+
+
+def _scans_with_forecast() -> tuple[Mapping[str, list[RegionScan]], int]:
+    """Every region's scans with its forecast (see ``_ScansWithForecast``), and the moment the forecast reaches."""
+    global _scans_with_forecast_cache
+    scans = frame_store.region_scans()
+    if forecast_store is None:
+        return scans, 0
+    version, end = forecast_store.version()
+    key = (id(scans), version)
+    cached = _scans_with_forecast_cache
+    if cached is not None and cached[0] == key:
+        return cached[1], cached[2]
+    merged = _ScansWithForecast(scans, forecast_store)
+    _scans_with_forecast_cache = (key, merged, end)
+    return merged, end
+
+
+def _is_forecast(scan: RegionScan, real_scans: list[RegionScan]) -> bool:
+    """Whether a scan is a forecast step, which comes after the region's latest real scan."""
+    return scan.time > real_scans[-1].time
 
 
 def _moments_at(
@@ -1806,19 +1878,28 @@ async def _scan_radar_tile(
 ) -> Response | None:
     """A plain radar tile drawn from every region's own scans around ``timestamp``.
 
-    ``None`` leaves the tile to the stored-frame route: a moment outside the
-    stored frames, or one at which every region has a scan of its own.  A
-    tile that holds a region's latest scan changes when the next scan
-    arrives, so it is cached briefly; one between scans is final.
+    The scans include the forecast past each region's latest scan, up to the
+    moment the forecast reaches.  ``None`` leaves the tile to the
+    stored-frame route: a moment outside the stored frames and the
+    forecast, or one at which every region has a scan of its own.  A tile
+    that holds a region's latest scan or its forecast changes when the next
+    scan arrives, so it is cached briefly; one between real scans is final.
     """
     stored = await _latest_timestamps_cached()
-    if not stored or not min(stored) <= timestamp <= max(stored):
+    scans, forecast_end = await asyncio.to_thread(_scans_with_forecast)
+    if not stored or not min(stored) <= timestamp <= max(max(stored), forecast_end):
         return None
     regions = overlapping_regions(z, x, y, enabled_regions)
     moments = await asyncio.to_thread(
-        _moments_at, regions, frame_store.region_scans(), timestamp, z, x, y,
+        _moments_at, regions, scans, timestamp, z, x, y,
     )
-    if all(moment.before.time == timestamp for moment in moments.values()) and timestamp in stored:
+    real_scans = frame_store.region_scans()
+    forecast = any(
+        _is_forecast(scan, real_scans[name])
+        for name, moment in moments.items()
+        for scan in (moment.before, moment.after) if scan is not None
+    )
+    if not forecast and all(moment.before.time == timestamp for moment in moments.values()) and timestamp in stored:
         return None
 
     pairs = tuple(sorted(
@@ -1840,11 +1921,12 @@ async def _scan_radar_tile(
     else:
         geom = await _scan_composition_geometry(
             {name: moment.before for name, moment in moments.items()}, timestamp, z, x, y, tile_size, smooth, snow,
+            forecast,
         )
         if any(moment.after is not None for moment in moments.values()):
             geom_after = await _scan_composition_geometry(
                 {name: moment.after or moment.before for name, moment in moments.items()},
-                timestamp, z, x, y, tile_size, smooth, snow,
+                timestamp, z, x, y, tile_size, smooth, snow, forecast,
             )
             pad = geom_after.pad if geom.is_transparent else geom.pad
             fractions = region_fractions(regions, moments, z, x, y, tile_size, pad)
@@ -1856,7 +1938,7 @@ async def _scan_radar_tile(
         )
         tile_cache.put(present_key, CachedRender(data=tile_bytes, etag=etag))
 
-    final = all(moment.after is not None or moment.before.time == timestamp for moment in moments.values())
+    final = not forecast and all(moment.after is not None or moment.before.time == timestamp for moment in moments.values())
     return conditional_response(
         request=request,
         body=tile_bytes,

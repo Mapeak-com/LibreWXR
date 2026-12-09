@@ -382,6 +382,8 @@ Returns available radar timestamps and the host URL, matching Rain Viewer's resp
 }
 ```
 
+With `LIBREWXR_FORECAST_SEC` and `LIBREWXR_INTERPOLATION_STEP_SEC` set, `nowcast` lists every step from the newest frame to `LIBREWXR_FORECAST_SEC` past now. Each region is forecast from its own latest scan (`/v2/radar/latest`), so a moment past a region's latest scan shows its forecast even when the moment is listed under `past`.
+
 #### Radar Tiles
 
 ```

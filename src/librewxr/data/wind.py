@@ -9,9 +9,11 @@ hour and publishes the result as one PNG under ``<cache_dir>/wind/`` with a
 cross-process handoff - there is no ``state.json`` section - and render
 workers serve them as they are.
 
-Only the ``10u`` and ``10v`` fields are downloaded: the ``.index`` file
-next to every GRIB2 file gives their byte ranges, about 0.7 MB each.
-ECMWF open data is CC BY 4.0.
+The wind 700 hPa up, about 3 km, is published next to it for the radar
+forecast (see data/forecast.py): it is the level whose wind carries rain
+clouds along.  Only those fields are downloaded: the ``.index`` file next
+to every GRIB2 file gives their byte ranges, about 0.6 MB each.  ECMWF open
+data is CC BY 4.0.
 """
 
 import asyncio
@@ -61,6 +63,14 @@ HOUR = 3600
 # just before a new hour was published still finds the file it names.
 PNGS_TO_KEEP = 3
 
+# The u and v fields of each published level, as the open-data index lists
+# them (param, levelist) and as cfgrib names them.
+SURFACE_FIELDS = (("10u", None), ("10v", None))
+SURFACE_NAMES = ("u10", "v10")
+STEERING_FIELDS = (("u", "700"), ("v", "700"))
+STEERING_NAMES = ("u", "v")
+STEERING_SUFFIX = "-700hPa"
+
 
 def current_hour(now: float) -> int:
     """The whole hour nearest to ``now``, the time the published wind is for."""
@@ -88,22 +98,24 @@ def grib_url(base_url: str, run: int, step: int) -> str:
     return f"{base_url.rstrip('/')}/{day}/{run_hour}z/ifs/0p25/oper/{day}{run_hour}0000-{step}h-oper-fc.grib2"
 
 
-def wind_byte_ranges(index_text: str) -> list[tuple[int, int]]:
-    """The byte ranges of the ``10u`` and ``10v`` messages, read from a GRIB2 ``.index`` file."""
+def wind_byte_ranges(index_text: str, fields: tuple[tuple[str, str | None], ...]) -> list[tuple[int, int]]:
+    """The byte ranges of the ``(param, levelist)`` messages, in that order, read from a GRIB2 ``.index`` file."""
     ranges = {}
     for line in index_text.splitlines():
         if not line.strip():
             continue
         entry = json.loads(line)
-        if entry.get("param") in ("10u", "10v"):
-            ranges[entry["param"]] = (entry["_offset"], entry["_offset"] + entry["_length"] - 1)
-    if len(ranges) != 2:
-        raise ValueError("the index does not list both 10u and 10v")
-    return [ranges["10u"], ranges["10v"]]
+        field = (entry.get("param"), entry.get("levelist"))
+        if field in fields:
+            ranges[field] = (entry["_offset"], entry["_offset"] + entry["_length"] - 1)
+    missing = [field for field in fields if field not in ranges]
+    if missing:
+        raise ValueError(f"the index does not list {missing}")
+    return [ranges[field] for field in fields]
 
 
-def decode_wind(grib_bytes: bytes) -> tuple[np.ndarray, np.ndarray]:
-    """The u and v components of the two GRIB2 messages, as (721, 1440) float32 arrays."""
+def decode_wind(grib_bytes: bytes, names: tuple[str, str]) -> tuple[np.ndarray, np.ndarray]:
+    """The u and v components of two GRIB2 messages of one level, as (721, 1440) float32 arrays."""
     import xarray as xr
 
     with tempfile.NamedTemporaryFile(suffix=".grib2", delete=False) as tmp:
@@ -113,11 +125,18 @@ def decode_wind(grib_bytes: bytes) -> tuple[np.ndarray, np.ndarray]:
         dataset = xr.open_dataset(tmp_path, engine="cfgrib", backend_kwargs={"indexpath": ""}).compute()
     finally:
         Path(tmp_path).unlink(missing_ok=True)
-    u = dataset["u10"].values.astype(np.float32)
-    v = dataset["v10"].values.astype(np.float32)
+    u = dataset[names[0]].values.astype(np.float32)
+    v = dataset[names[1]].values.astype(np.float32)
     if u.shape != (GRID_HEIGHT, GRID_WIDTH) or v.shape != (GRID_HEIGHT, GRID_WIDTH):
         raise ValueError(f"unexpected wind grid shape {u.shape}")
     return u, v
+
+
+def decode_wind_png(png: bytes) -> tuple[np.ndarray, np.ndarray]:
+    """The u and v of a PNG made by ``encode_wind_png``, in m/s."""
+    pixels = np.asarray(Image.open(io.BytesIO(png)).convert("RGB")).astype(np.float32)
+    scale = (WIND_MAX - WIND_MIN) / 255.0
+    return WIND_MIN + pixels[..., 0] * scale, WIND_MIN + pixels[..., 1] * scale
 
 
 def encode_wind_png(u: np.ndarray, v: np.ndarray) -> bytes:
@@ -143,16 +162,32 @@ class WindStore:
     def png_path(self, hour: int) -> Path:
         return self.directory / f"{hour}.png"
 
+    def steering_path(self, hour: int) -> Path:
+        return self.directory / f"{hour}{STEERING_SUFFIX}.png"
+
+    def read_steering(self) -> tuple[dict, np.ndarray, np.ndarray] | None:
+        """The metadata and the u and v (m/s) of the latest published 700 hPa wind, None when there is none."""
+        metadata = self.read_metadata()
+        if metadata is None:
+            return None
+        try:
+            u, v = decode_wind_png(self.steering_path(metadata["time"]).read_bytes())
+        except OSError:
+            return None
+        return metadata, u, v
+
     def read_metadata(self) -> dict | None:
         try:
             return json.loads((self.directory / METADATA_FILE_NAME).read_text())
         except (OSError, ValueError):
             return None
 
-    def publish(self, hour: int, run: int, png: bytes) -> None:
-        """Writes the PNG before the metadata that names it, each atomically, and drops the old PNGs."""
+    def publish(self, hour: int, run: int, png: bytes, steering_png: bytes | None = None) -> None:
+        """Writes the PNGs before the metadata that names them, each atomically, and drops the old PNGs."""
         self.directory.mkdir(parents=True, exist_ok=True)
         self._write_atomically(self.png_path(hour), png)
+        if steering_png is not None:
+            self._write_atomically(self.steering_path(hour), steering_png)
         metadata = {
             "time": hour,
             "run": run,
@@ -165,9 +200,10 @@ class WindStore:
             "max": WIND_MAX,
         }
         self._write_atomically(self.directory / METADATA_FILE_NAME, json.dumps(metadata).encode())
-        pngs = sorted(self.directory.glob("*.png"), key=lambda path: int(path.stem) if path.stem.isdigit() else 0)
-        for old in pngs[:-PNGS_TO_KEEP]:
-            old.unlink(missing_ok=True)
+        for pattern in ("[0-9]*[0-9].png", f"*{STEERING_SUFFIX}.png"):
+            pngs = sorted(self.directory.glob(pattern), key=lambda path: int(path.stem.removesuffix(STEERING_SUFFIX)))
+            for old in pngs[:-PNGS_TO_KEEP]:
+                old.unlink(missing_ok=True)
 
     @staticmethod
     def _write_atomically(path: Path, data: bytes) -> None:
@@ -209,7 +245,7 @@ class WindFetcher:
         """Publishes the wind of the hour nearest ``now`` unless it already is; True when it published."""
         hour = current_hour(now)
         metadata = self._store.read_metadata()
-        if metadata is not None and metadata.get("time") == hour:
+        if metadata is not None and metadata.get("time") == hour and self._store.steering_path(hour).exists():
             return False
         for run in recent_runs(hour):
             before, after, fraction = forecast_steps(hour, run)
@@ -221,27 +257,32 @@ class WindFetcher:
                 fields.append(field)
             if len(fields) < 2:
                 continue
-            (u_before, v_before), (u_after, v_after) = fields
-            u = (u_before + (u_after - u_before) * fraction)[::PUBLISHED_STRIDE, ::PUBLISHED_STRIDE]
-            v = (v_before + (v_after - v_before) * fraction)[::PUBLISHED_STRIDE, ::PUBLISHED_STRIDE]
-            png = await asyncio.to_thread(encode_wind_png, u, v)
-            self._store.publish(hour, run, png)
+            pngs = []
+            for level in range(2):
+                (u_before, v_before), (u_after, v_after) = fields[0][level], fields[1][level]
+                u = (u_before + (u_after - u_before) * fraction)[::PUBLISHED_STRIDE, ::PUBLISHED_STRIDE]
+                v = (v_before + (v_after - v_before) * fraction)[::PUBLISHED_STRIDE, ::PUBLISHED_STRIDE]
+                pngs.append(await asyncio.to_thread(encode_wind_png, u, v))
+            self._store.publish(hour, run, pngs[0], pngs[1])
             logger.info("Wind: published %d from run %d (steps %d-%d)", hour, run, before, after)
             return True
         logger.warning("Wind: no published run covers %d yet", hour)
         return False
 
-    async def _fetch_step(self, client: httpx.AsyncClient, run: int, step: int) -> tuple[np.ndarray, np.ndarray] | None:
-        """The wind of one forecast step, or None when the step is not published (yet)."""
+    async def _fetch_step(self, client: httpx.AsyncClient, run: int, step: int) -> list[tuple[np.ndarray, np.ndarray]] | None:
+        """The 10 m and the 700 hPa wind of one forecast step, or None when the step is not published (yet)."""
         url = grib_url(self._base_url, run, step)
         index = await retry_get(client, url.removesuffix(".grib2") + ".index", log_name="Wind index")
         if index is None or index.status_code != 200:
             return None
-        messages = []
-        for start, end in wind_byte_ranges(index.text):
-            response = await retry_get(client, url, headers={"Range": f"bytes={start}-{end}"}, log_name="Wind data")
-            if response is None:
-                return None
-            response.raise_for_status()
-            messages.append(response.content)
-        return await asyncio.to_thread(decode_wind, b"".join(messages))
+        levels = []
+        for fields, names in ((SURFACE_FIELDS, SURFACE_NAMES), (STEERING_FIELDS, STEERING_NAMES)):
+            messages = []
+            for start, end in wind_byte_ranges(index.text, fields):
+                response = await retry_get(client, url, headers={"Range": f"bytes={start}-{end}"}, log_name="Wind data")
+                if response is None:
+                    return None
+                response.raise_for_status()
+                messages.append(response.content)
+            levels.append(await asyncio.to_thread(decode_wind, b"".join(messages), names))
+        return levels

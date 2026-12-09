@@ -101,7 +101,8 @@ src/librewxr/
     lightning_fetcher.py   # Multi-family lightning fetch loop (GOES GLM + EUMETSAT MTG LI; pipeline-owned, clock-aligned)
     lightning_eumetsat.py  # MTG LI (Meteosat-12) flash source for the coordinator (EUMETSAT Data Store, API key)
     lightning_store.py    # Flash-point store (on-disk artifact handoff, no state.json section)
-    wind.py          # 10 m wind of the current hour from ECMWF open data (pipeline-owned fetch loop; <cache_dir>/wind/ PNG + wind.json handoff, no state.json section)
+    wind.py          # 10 m wind of the current hour from ECMWF open data, plus the 700 hPa wind the forecast steers by (pipeline-owned fetch loop; <cache_dir>/wind/ PNG + wind.json handoff, no state.json section)
+    forecast.py      # Each region's rain up to LIBREWXR_FORECAST_SEC past now, moved on from its own latest scan (pipeline-generated after each fetch cycle; <cache_dir>/forecast/ deflated steps + forecast.json handoff, inflated per region on first use, merged after the real scans in routes)
     palette_fetcher.py    # External color-palette resolution (pipeline-owned; <cache_dir>/palettes/ artifact + state.json palette section)
     master_state.py  # Multi-worker state.json snapshot
     retry.py         # Backoff helper

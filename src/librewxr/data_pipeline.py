@@ -54,6 +54,7 @@ from librewxr.data.lightning_store import LightningStore
 from librewxr.data.master_state import snapshot_state, write_state_snapshot
 from librewxr.data.nowcast import NowcastGenerator, NowcastStore
 from librewxr.data.storm_cells import StormCellGenerator, StormCellStore
+from librewxr.data.forecast import ForecastGenerator, ForecastStore
 from librewxr.data.wind import WindFetcher, WindStore
 from librewxr.hooks import (
     HookRunner,
@@ -443,12 +444,20 @@ async def run_pipeline() -> None:
         if shared_tiles is not None:
             await asyncio.to_thread(shared_tiles.prune)
 
+    forecast_generator = None
+    if settings.forecast_sec > 0:
+        forecast_generator = ForecastGenerator(
+            store, ForecastStore(regen_cache_dir), WindStore(cache_dir) if settings.wind_enabled else None,
+        )
+        logger.info("Forecast enabled (%ds past now)", settings.forecast_sec)
+
     fetcher = RadarFetcher(
         store, tile_cache,
         nwp_contributions=nwp_contribs,
         satellite_contributions=satellite_contribs,
         nowcast_generator=nowcast_generator,
         storm_cell_generator=storm_cell_generator,
+        forecast_generator=forecast_generator,
         radar_cache=radar_cache,
         on_cycle_complete=on_cycle_complete,
     )

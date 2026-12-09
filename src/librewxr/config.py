@@ -102,6 +102,13 @@ class Settings(BaseSettings):
     # motion, and how long a region's latest scan is shown after it was
     # taken.  Wide enough for a 10-min source that missed a scan.
     scan_max_gap_sec: int = 1800
+    # How far past now each region's rain is forecast, moving its latest
+    # scan along the motion of its last scans and the 700 hPa wind (see
+    # data/forecast.py), listed minute by minute as the nowcast of
+    # weather-maps.json.  0 = no forecast.  The moments between the steps
+    # are drawn like the ones between real scans, so it needs
+    # interpolation_step_sec.
+    forecast_sec: int = 600
     max_zoom: int = 12
     # Root log level: DEBUG / INFO / WARNING / ERROR / CRITICAL
     # (case-insensitive; normalized to uppercase by the validator).

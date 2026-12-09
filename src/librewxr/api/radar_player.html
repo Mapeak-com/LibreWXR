@@ -21,6 +21,7 @@
     .grow { flex: 1; min-width: 120px; }
     .muted { color: var(--muted); }
     .time { font-variant-numeric: tabular-nums; font-weight: 600; min-width: 4.5em; text-align: end; }
+    .forecast { color: var(--accent); }
     button { font: inherit; border: 0; border-radius: 999px; padding: 4px 12px; background: var(--accent); color: #fff; cursor: pointer; }
     input[type=range] { width: 100%; accent-color: var(--accent); }
     label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
@@ -72,6 +73,7 @@
     let latest = null;
     let frames = [];
     let index = 0;
+    let latestIndex = 0;
     let playing = true;
     let shownAt = 0;
     let wind = null;
@@ -95,11 +97,16 @@
       latest = response.ok ? await response.json() : null;
     }
 
-    function selectFrames() {
+    /** The moment the radar of the area last saw: past it the frames are its forecast */
+    function latestScanTime() {
       const past = listing.radar.past;
-      const end = allCheckbox.checked || latest == null ? past[past.length - 1].time : latest.time;
-      const start = allCheckbox.checked ? past[0].time : end - WINDOW_SECONDS;
-      return past.filter(frame => frame.time >= start && frame.time <= end);
+      return latest == null ? past[past.length - 1].time : latest.time;
+    }
+
+    function selectFrames() {
+      const moments = [...listing.radar.past, ...(listing.radar.nowcast ?? [])];
+      const start = allCheckbox.checked ? moments[0].time : latestScanTime() - WINDOW_SECONDS;
+      return moments.filter(frame => frame.time >= start);
     }
 
     function layerId(frame) {
@@ -128,9 +135,11 @@
           });
         }
       }
+      const shown = frames[index]?.time;
       frames = next;
       slider.max = String(Math.max(frames.length - 1, 0));
-      showFrame(frames.length - 1);
+      latestIndex = Math.max(frames.findLastIndex(frame => frame.time <= latestScanTime()), 0);
+      showFrame(Math.max(frames.findIndex(frame => frame.time === shown), 0));
     }
 
     function showFrame(next) {
@@ -140,7 +149,9 @@
       index = next;
       shownAt = Date.now();
       slider.value = String(next);
-      timeLabel.textContent = frames[next] ? formatTime(frames[next].time) : "--:--";
+      const isForecast = frames[next] != null && frames[next].time > latestScanTime();
+      timeLabel.textContent = frames[next] ? formatTime(frames[next].time) + (isForecast ? " forecast" : "") : "--:--";
+      timeLabel.classList.toggle("forecast", isForecast);
     }
 
     function describeArea() {
@@ -150,7 +161,9 @@
       }
       const minutes = Math.round((Date.now() / 1000 - latest.time) / 60);
       const newest = listing.radar.past[listing.radar.past.length - 1].time;
-      areaLabel.textContent = `${latest.region}: latest scan ${formatTime(latest.time)} (${minutes} min ago) - newest listed ${formatTime(newest)}`;
+      const nowcast = listing.radar.nowcast ?? [];
+      const forecast = nowcast.length > 0 ? ` - forecast to ${formatTime(nowcast[nowcast.length - 1].time)}` : "";
+      areaLabel.textContent = `${latest.region}: latest scan ${formatTime(latest.time)} (${minutes} min ago) - newest listed ${formatTime(newest)}${forecast}`;
     }
 
     /** The wind of the current hour, decoded once per hour: u in the red channel, v in the green one */
@@ -246,7 +259,7 @@
       if (!playing || frames.length < 2 || !map.isSourceLoaded(layerId(next))) {
         return false;
       }
-      return index !== frames.length - 1 || Date.now() - shownAt >= HOLD_LAST_MILLISECONDS;
+      return index !== latestIndex || Date.now() - shownAt >= HOLD_LAST_MILLISECONDS;
     }
 
     playButton.addEventListener("click", () => {

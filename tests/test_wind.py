@@ -20,6 +20,8 @@ from librewxr.data.wind import (
     GRID_WIDTH,
     PUBLISHED_HEIGHT,
     PUBLISHED_WIDTH,
+    STEERING_FIELDS,
+    SURFACE_FIELDS,
     WindFetcher,
     WindStore,
     current_hour,
@@ -57,18 +59,27 @@ def test_grib_url_uses_the_open_data_layout():
     )
 
 
-def test_wind_byte_ranges_reads_10u_and_10v_from_the_index():
-    index = "\n".join(json.dumps(entry) for entry in [
-        {"param": "2t", "_offset": 0, "_length": 10},
-        {"param": "10v", "_offset": 200, "_length": 50},
-        {"param": "10u", "_offset": 100, "_length": 50},
-    ])
-    assert wind_byte_ranges(index) == [(100, 149), (200, 249)]
+INDEX = "\n".join(json.dumps(entry) for entry in [
+    {"param": "2t", "_offset": 0, "_length": 10},
+    {"param": "10v", "_offset": 200, "_length": 50},
+    {"param": "10u", "_offset": 100, "_length": 50},
+    {"param": "u", "levelist": "850", "_offset": 300, "_length": 50},
+    {"param": "u", "levelist": "700", "_offset": 400, "_length": 50},
+    {"param": "v", "levelist": "700", "_offset": 500, "_length": 50},
+])
+
+
+def test_wind_byte_ranges_reads_the_surface_wind_from_the_index():
+    assert wind_byte_ranges(INDEX, SURFACE_FIELDS) == [(100, 149), (200, 249)]
+
+
+def test_wind_byte_ranges_reads_the_steering_level_only():
+    assert wind_byte_ranges(INDEX, STEERING_FIELDS) == [(400, 449), (500, 549)]
 
 
 def test_wind_byte_ranges_fails_without_both_components():
     with pytest.raises(ValueError):
-        wind_byte_ranges(json.dumps({"param": "10u", "_offset": 0, "_length": 1}))
+        wind_byte_ranges(json.dumps({"param": "10u", "_offset": 0, "_length": 1}), SURFACE_FIELDS)
 
 
 def test_encode_wind_png_maps_the_range_to_bytes():
@@ -84,13 +95,13 @@ def test_encode_wind_png_maps_the_range_to_bytes():
 def test_publish_writes_the_png_and_its_metadata_and_keeps_the_latest(tmp_path):
     store = WindStore(tmp_path)
     for index in range(5):
-        store.publish(RUN + index * HOUR, RUN, b"png")
+        store.publish(RUN + index * HOUR, RUN, b"png", b"steering")
     metadata = store.read_metadata()
     assert metadata["time"] == RUN + 4 * HOUR
     assert metadata["width"] == PUBLISHED_WIDTH and metadata["height"] == PUBLISHED_HEIGHT
-    assert sorted(path.name for path in store.directory.glob("*.png")) == [
-        f"{RUN + index * HOUR}.png" for index in (2, 3, 4)
-    ]
+    assert sorted(path.name for path in store.directory.glob("*.png")) == sorted(
+        [f"{RUN + index * HOUR}.png" for index in (2, 3, 4)] + [f"{RUN + index * HOUR}-700hPa.png" for index in (2, 3, 4)]
+    )
 
 
 async def test_refresh_blends_the_steps_around_the_hour(tmp_path, monkeypatch):
@@ -100,7 +111,7 @@ async def test_refresh_blends_the_steps_around_the_hour(tmp_path, monkeypatch):
         if run != RUN or step not in fields:
             return None
         value = np.full((GRID_HEIGHT, GRID_WIDTH), fields[step], dtype=np.float32)
-        return value, -value
+        return [(value, -value), (2 * value, value)]
 
     monkeypatch.setattr(WindFetcher, "_fetch_step", fake_fetch_step)
     store = WindStore(tmp_path)
@@ -117,6 +128,9 @@ async def test_refresh_blends_the_steps_around_the_hour(tmp_path, monkeypatch):
     expected_v = round((-10.0 - wind.WIND_MIN) / (wind.WIND_MAX - wind.WIND_MIN) * 255)
     assert pixels[0, 0, 0] == expected_u
     assert pixels[0, 0, 1] == expected_v
+    _, steering_u, steering_v = store.read_steering()
+    assert steering_u[0, 0] == pytest.approx(20.0, abs=0.4)
+    assert steering_v[0, 0] == pytest.approx(10.0, abs=0.4)
 
 
 @pytest.fixture
