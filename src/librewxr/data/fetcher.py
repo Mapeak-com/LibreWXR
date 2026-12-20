@@ -55,7 +55,9 @@ class RadarFetcher:
     _CARRY_FORWARD_MAX_INTERVALS = 2
 
     # Regions whose source opted out of carry-forward (see
-    # ``RadarSourceContribution.carry_forward``); filled in ``__init__``.
+    # ``RadarSourceContribution.carry_forward``), or every region under
+    # ``LIBREWXR_FRAME_TIME=observation``, where a carried copy would be
+    # labelled at a time it was not observed; filled in ``__init__``.
     _no_carry_forward: frozenset[str] = frozenset()
 
     # A carried-forward region is a stale copy standing in for a product
@@ -166,7 +168,8 @@ class RadarFetcher:
                     self._sources.setdefault(region.name, contribution.instance)
         self._no_carry_forward = frozenset(
             region.name
-            for contribution in radar_contribs if not contribution.carry_forward
+            for contribution in radar_contribs
+            if not contribution.carry_forward or settings.frame_time == "observation"
             for region in contribution.regions
         )
 

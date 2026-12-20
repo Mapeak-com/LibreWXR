@@ -52,6 +52,7 @@ def radar_provider(settings) -> RadarSourceContribution | None:
     instance = MMDSource(
         settings.mmd_base_url,
         publish_lag_sec=settings.mmd_publish_lag_sec,
+        observation_time=getattr(settings, "frame_time", "generation") == "observation",
     )
     return RadarSourceContribution(
         regions=list(REGIONS),

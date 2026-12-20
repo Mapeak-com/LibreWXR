@@ -35,6 +35,7 @@ def radar_provider(settings):
         getattr(settings, "ims_base_url", "https://ims.gov.il"),
         interval_sec=settings.fetch_interval,
         publish_lag_sec=getattr(settings, "ims_publish_lag_sec", 1200),
+        observation_time=getattr(settings, "frame_time", "generation") == "observation",
     )
     return RadarSourceContribution(
         regions=list(REGIONS),

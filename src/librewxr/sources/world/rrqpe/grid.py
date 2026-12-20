@@ -432,6 +432,10 @@ class RRQPEGrid:
         match tolerance only absorbs genuine NOAA scan gaps (missed
         slots).  The wall-clock gate remains the observed-only
         enforcement: future/nowcast timestamps are always rejected.
+
+        With ``LIBREWXR_FRAME_TIME=observation`` there is no shift: a frame
+        is served the newest scan at or before it, taken less than one scan
+        interval earlier, and nothing until that scan is published.
         """
         if timestamp is None:
             if not self._sorted_timestamps:
@@ -446,6 +450,11 @@ class RRQPEGrid:
         ts_list = self._sorted_timestamps
         if not ts_list:
             return None
+        if settings.frame_time == "observation":
+            idx = int(np.searchsorted(ts_list, timestamp, side="right"))
+            if idx == 0 or timestamp - ts_list[idx - 1] >= SCAN_INTERVAL_SECONDS:
+                return None
+            return ts_list[idx - 1]
         shifted = timestamp - RRQPE_LAG_SECONDS
         idx = np.searchsorted(ts_list, shifted)
         if idx == 0:

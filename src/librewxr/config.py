@@ -92,6 +92,13 @@ class Settings(BaseSettings):
     color_schemes_file: str = ""
     fetch_interval: int = 600  # seconds between fetches (10 min = radar frame cadence)
     max_frames: int = 12
+    # What a frame's time means.  "generation" (RainViewer's meaning) labels
+    # the data of sources that publish late - MMD, IMS, RRQPE - at the slot
+    # it was fetched for, so the newest slot is always populated.
+    # "observation" keeps each scan at the time it was taken, for clients
+    # that show frame times to people: a late scan fills its own slot once
+    # published, and no slot is filled with a copy of an older one.
+    frame_time: Literal["generation", "observation"] = "generation"
     # Seconds between the moments weather-maps.json lists (0 = only the
     # stored frames).  Each moment is rendered on request from every
     # region's own scans around it, moved along the rain's motion, so

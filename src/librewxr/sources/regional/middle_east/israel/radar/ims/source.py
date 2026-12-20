@@ -202,10 +202,17 @@ class IMSSource:
     _REFRESH_TTL_SEC = 120
     _CACHE_MAX = 48
 
-    def __init__(self, base_url: str = "https://ims.gov.il", interval_sec: int = 600, publish_lag_sec: int = 1200):
+    def __init__(
+        self,
+        base_url: str = "https://ims.gov.il",
+        interval_sec: int = 600,
+        publish_lag_sec: int = 1200,
+        observation_time: bool = False,
+    ):
         self._base_url = base_url.rstrip("/")
         self._interval_sec = interval_sec
         self._publish_lag_sec = publish_lag_sec
+        self._observation_time = observation_time
         self._client: httpx.AsyncClient | None = None
         self._frames: dict[int, str] = {}
         self._palette_rgb, self._palette_dbz = _parse_legend({})
@@ -286,7 +293,7 @@ class IMSSource:
         if not frames:
             logger.warning("IMS listing carried no IMSRadar4GIS frames")
             return
-        self._frames = _relabel_to_slot(frames, self._publish_lag_sec)
+        self._frames = frames if self._observation_time else _relabel_to_slot(frames, self._publish_lag_sec)
         self._palette_rgb, self._palette_dbz = _parse_legend(payload)
 
     async def _download(self, file_name: str) -> np.ndarray | None:

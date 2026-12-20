@@ -253,6 +253,7 @@ def _frame_timestamps(
     last_modified_unix: int,
     publish_lag_sec: int,
     now_unix: int | None = None,
+    observation_time: bool = False,
 ) -> list[int]:
     """Compute the 6 frame timestamps (oldest first) from Last-Modified.
 
@@ -271,6 +272,10 @@ def _frame_timestamps(
 
     ``now_unix`` is the current UTC unix time; defaults to ``time.time()``.
     Exposed as a parameter so tests can pin behaviour deterministically.
+
+    ``observation_time`` (``LIBREWXR_FRAME_TIME=observation``) never
+    relabels: the newest frame keeps its real slot, ``Last-Modified`` less
+    ``publish_lag_sec``.
     """
     now = int(time.time()) if now_unix is None else int(now_unix)
     # The latest *real* slot is floor((LM − lag) / cadence).  If wall
@@ -279,7 +284,7 @@ def _frame_timestamps(
     # don't lie about freshness — anchor on LM.
     real_latest = ((last_modified_unix - publish_lag_sec) // _CADENCE_SEC) * _CADENCE_SEC
     wall_slot = (now // _CADENCE_SEC) * _CADENCE_SEC
-    if now - last_modified_unix > publish_lag_sec:
+    if observation_time or now - last_modified_unix > publish_lag_sec:
         # Genuinely old data (the documented stale-content ceiling):
         # keep its own timestamps instead of relabelling forward, so
         # the fetcher's bounded carry-forward bridges the gap and the
@@ -330,9 +335,11 @@ class MMDSource:
         self,
         base_url: str = "https://api.met.gov.my",
         publish_lag_sec: int = 600,
+        observation_time: bool = False,
     ):
         self._base_url = base_url.rstrip("/")
         self._publish_lag_sec = publish_lag_sec
+        self._observation_time = observation_time
         self._client: httpx.AsyncClient | None = None
         # ts -> region_name -> uint8 dBZ grid
         self._frame_cache: dict[int, dict[str, np.ndarray]] = {}
@@ -472,6 +479,7 @@ class MMDSource:
 
         timestamps = _frame_timestamps(
             last_modified_unix, self._publish_lag_sec,
+            observation_time=self._observation_time,
         )
 
         out: dict[int, dict[str, np.ndarray]] = {}

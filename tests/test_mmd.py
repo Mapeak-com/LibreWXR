@@ -335,6 +335,14 @@ class TestFrameTimestamps:
         assert ts[-1] == self._utc(2026, 5, 16, 6, 10, 0)
         assert ts[0] == self._utc(2026, 5, 16, 5, 20, 0)
 
+    def test_observation_time_keeps_the_real_slot(self):
+        # At 09:03 with a Last-Modified of 09:01, the newest frame is the
+        # 08:50 scan; observation time labels it so instead of at 09:00.
+        now = self._utc(2026, 5, 16, 9, 3, 0)
+        lm = self._utc(2026, 5, 16, 9, 1, 0)
+        ts = _frame_timestamps(lm, 600, now_unix=now, observation_time=True)
+        assert ts[-1] == self._utc(2026, 5, 16, 8, 50, 0)
+
     def test_lm_age_at_lag_ceiling_boundary(self):
         # Age exactly at the ceiling still relabels (strictly greater
         # counts as stale); one second past it anchors on the real slot.

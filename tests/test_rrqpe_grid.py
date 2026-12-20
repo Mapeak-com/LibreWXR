@@ -301,6 +301,25 @@ class TestConstantShift:
         assert grid.match_timestamp(floor_now) is None
         assert self._matched_value(grid, floor_now) is None
 
+    def test_observation_time_serves_the_scan_at_or_before_the_frame(self, monkeypatch):
+        monkeypatch.setattr(settings, "frame_time", "observation")
+        floor_now = _floor_now()
+        grid = RRQPEGrid(downsample=1)
+        _inject_frame(grid, floor_now - 600, 101)
+        _inject_frame(grid, floor_now - 1200, 100)
+        assert self._matched_value(grid, floor_now - 600) == 101
+        assert self._matched_value(grid, floor_now - 300) == 101
+        assert self._matched_value(grid, floor_now - 1200) == 100
+
+    def test_observation_time_waits_for_the_scan_of_the_frame(self, monkeypatch):
+        # The 10-min-old scan is the newest published one; the current
+        # frame gets nothing rather than a scan of another time.
+        monkeypatch.setattr(settings, "frame_time", "observation")
+        floor_now = _floor_now()
+        grid = RRQPEGrid(downsample=1)
+        _inject_frame(grid, floor_now - 600, 101)
+        assert grid.match_timestamp(floor_now) is None
+
     def test_dead_store_declines(self):
         """Newest scan ~2 h old: the region declines for current frames."""
         floor_now = _floor_now()

@@ -420,3 +420,17 @@ class _StubSat:
     timestamps: list[int] = []
 
     async def close(self) -> None: ...
+
+
+def test_observation_time_carries_no_region_forward(monkeypatch):
+    """A carried copy would be labelled at a time its rain was not observed."""
+    from librewxr.config import settings as S
+    from librewxr.data.fetcher import RadarFetcher
+    from librewxr.data.store import FrameStore
+    from librewxr.tiles.cache import TileCache
+
+    monkeypatch.setattr(S, "radar_enabled", True)
+    monkeypatch.setattr(S, "enabled_regions", "USCOMP")
+    monkeypatch.setattr(S, "frame_time", "observation")
+    f = RadarFetcher(FrameStore(max_frames=2), TileCache(max_mb=10))
+    assert {r.name for r in f._enabled_regions} <= f._no_carry_forward

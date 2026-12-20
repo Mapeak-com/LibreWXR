@@ -114,6 +114,27 @@ class TestRelabelToSlot:
         assert _relabel_to_slot({}, 1200) == {}
 
 
+class TestObservationTime:
+    async def test_frames_keep_their_scan_time(self):
+        listing = _listing([_item("2026-12-07 13:30:00")])
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, content=json.dumps(listing), headers={"content-type": "application/json"})
+
+        source = IMSSource("https://ims.example", interval_sec=300, observation_time=True)
+        source._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        await source._refresh_listing()
+        assert list(source._frames) == [int(datetime(2026, 12, 7, 11, 30, tzinfo=timezone.utc).timestamp())]
+        await source.close()
+
+    def test_provider_passes_the_frame_time(self, monkeypatch):
+        from librewxr.config import settings
+        from librewxr.sources.regional.middle_east.israel.radar.ims import radar_provider
+
+        monkeypatch.setattr(settings, "frame_time", "observation")
+        assert radar_provider(settings).instance._observation_time is True
+
+
 class TestDecode:
     def test_legend_stops_decode_to_their_rate(self):
         rgb, dbz = _parse_legend(_listing())

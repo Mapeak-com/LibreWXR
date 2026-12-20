@@ -193,6 +193,17 @@ More frames = longer animation history = more RAM usage.
 | **Default** | `12` |
 | **Type** | integer |
 
+### `LIBREWXR_FRAME_TIME`
+
+What a frame's time means. `generation` follows RainViewer, whose frame time is when the frame was generated: sources that publish late are labelled at the slot they were fetched for, so the newest slot is always populated - MMD and IMS relabel their newest frame to the current slot (`LIBREWXR_MMD_PUBLISH_LAG_SEC`, `LIBREWXR_IMS_PUBLISH_LAG_SEC`), and RRQPE serves each frame the scan 30 minutes before it. A frame labelled "now" can then hold rain 5-30 minutes old, and neighbouring regions shown at one time come from different real times.
+
+`observation` keeps each scan at the time it was taken, for clients that show frame times to people. A late scan fills its own slot once it is published, so the newest slots of a late region stay empty until then, and no region is carried forward: a copy of an older frame would be labelled at a time it was not observed.
+
+| | |
+|---|---|
+| **Default** | `generation` |
+| **Type** | `generation` \| `observation` |
+
 ### `LIBREWXR_NA_SOURCE`
 
 US-side radar data source — applies to USCOMP, AKCOMP, HICOMP, PRCOMP, and GUCOMP only. **Canada (CACOMP) is controlled independently** by `LIBREWXR_CA_SOURCE`. Three modes:
