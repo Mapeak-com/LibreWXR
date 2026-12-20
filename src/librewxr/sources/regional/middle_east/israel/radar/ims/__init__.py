@@ -2,7 +2,7 @@
 # Copyright (C) 2026 Joshua Kimsey
 """IMS (Israel Meteorological Service) radar - self-contained source package.
 
-Covers Israel and its surroundings (~285 km around Bet Dagan) through the
+Covers Israel and its surroundings (~240 km around Bet Dagan) through the
 anonymous JSON + PNG endpoints behind the IMS radar page.  One region,
 ``ILCOMP``, in the ``MIDDLE_EAST`` group.
 """
@@ -34,6 +34,7 @@ def radar_provider(settings):
     instance = IMSSource(
         getattr(settings, "ims_base_url", "https://ims.gov.il"),
         interval_sec=settings.fetch_interval,
+        publish_lag_sec=getattr(settings, "ims_publish_lag_sec", 1200),
     )
     return RadarSourceContribution(
         regions=list(REGIONS),

@@ -149,7 +149,7 @@ LIBREWXR_LOG_FILE=logs/librewxr.log
 
 ### `LIBREWXR_RADAR_ENABLED`
 
-Master toggle for all radar sources. When false, every radar provider is skipped (MRMS/IEM/MSC/OPERA/DPC/MARN/CWA/JMA/MMD/PAGASA/RRQPE), coverage masks come up empty, and radar tiles return no data. NWP and satellite are unaffected.
+Master toggle for all radar sources. When false, every radar provider is skipped (MRMS/IEM/MSC/OPERA/DPC/MARN/CWA/JMA/MMD/PAGASA/IMS/RRQPE), coverage masks come up empty, and radar tiles return no data. NWP and satellite are unaffected.
 
 | | |
 |---|---|
@@ -161,6 +161,15 @@ Master toggle for all radar sources. When false, every radar provider is skipped
 Seconds between radar data fetches. Frame timestamps are always aligned to clock boundaries (e.g., :00, :10, :20) regardless of when the server starts.
 
 The default of 600 seconds (10 minutes) matches Rain Viewer's cadence. IEM publishes US composites every 5 minutes; MRMS publishes every 2 minutes. Setting the interval below 300 seconds is not recommended as most sources don't update faster than that.
+
+Cadence note: frames are stored on `LIBREWXR_FETCH_INTERVAL` slots, but regions scan
+upstream at their own pace - RRQPE, Taiwan CWA, MET Malaysia and PAGASA publish
+600-second scans, so any interval below 600 (e.g. 300) deterministically repeats the
+same scan across consecutive stored frames and the animation freezes between scans.
+Other sources repeat a scan whenever a slot's file is missing and the source's
+nearest/at-or-before fallback re-serves the previous one. The default 600 keeps every
+enabled region stepping one scan per frame. A server-side fix (interpolating slots
+that would repeat a scan) is planned for 1.2.0 - see `ROADMAP.md` and issue #69.
 
 | | |
 |---|---|
@@ -360,6 +369,33 @@ Master toggle for the PAGASA Philippines source. When `false`, drops `PHCOMP` fr
 | **Default** | `true` |
 | **Type** | boolean |
 
+### `LIBREWXR_IMS_BASE_URL`
+
+Base URL for the IMS (Israel Meteorological Service) radar endpoints. The listing JSON at `{base}/he/radar_satellite` returns ~2 h of Bet Dagan frames at 5-min cadence plus the legend; each frame is a 940×940 palette PNG fetched from the file path the listing gives. Anonymous, no API key. IMS site-wide terms of use — attribution required. Only used when `ILCOMP` or the `MIDDLE_EAST` group is in `LIBREWXR_ENABLED_REGIONS`.
+
+| | |
+|---|---|
+| **Default** | `https://ims.gov.il` |
+| **Type** | string |
+
+### `LIBREWXR_IMS_ENABLED`
+
+Master toggle for the IMS Israel source. When `false`, drops `ILCOMP` from the active region set even if a group alias (`MIDDLE_EAST`, `ALL`) would otherwise pull it in.
+
+| | |
+|---|---|
+| **Default** | `true` |
+| **Type** | boolean |
+
+### `LIBREWXR_IMS_PUBLISH_LAG_SEC`
+
+IMS publishes each 5-min frame up to ~20 minutes after its scan time. The source therefore labels the newest listed frame at the current wall-clock 5-min slot (the same relabel as `LIBREWXR_MMD_PUBLISH_LAG_SEC`) so the newest slot is populated; this setting is the ceiling — a newest frame older than this is treated as legitimately old data, not relabelled forward. The region is then left empty for that slot (IMS opts out of carry-forward) and RRQPE fills the area.
+
+| | |
+|---|---|
+| **Default** | `1200` |
+| **Type** | integer (seconds) |
+
 ### `LIBREWXR_DPC_BASE_URL`
 
 Base URL for the DPC Italian national radar composite REST API. The source hits `{base}/findLastProductByType?type=VMI` for the latest timestamp, then `POST {base}/downloadProduct` for a 300–900 s pre-signed S3 URL. Anonymous, no API key. **CC-BY-SA 4.0** — attribution "Radar-DPC" required and derivative tiles inherit the share-alike clause. Only used when `ITCOMP` or the `EUROPE` group is in `LIBREWXR_ENABLED_REGIONS`.
@@ -403,6 +439,7 @@ Which radar regions to fetch and serve. Accepts group aliases, individual region
 | `SOUTHEAST_ASIA` | `MYPENINSULAR`, `MYEAST`, `PHCOMP` | Peninsular Malaysia + N. Sumatra + all of Borneo + Brunei + Singapore (MET Malaysia 12-radar composite) + the Philippines (PAGASA PANAHON 9-radar mosaic) |
 | `TAIWAN` | `TWCOMP` | Taiwan + W. Pacific buffer (CWA QPESUMS 7-radar composite) |
 | `JAPAN` | `JPCOMP` | Japan (JMA HRPN analysis-leg composite) |
+| `MIDDLE_EAST` | `ILCOMP` | Israel and its surroundings (IMS Bet Dagan C-band radar) |
 | `ALL` | All of the above (the global RRQPE band is handled separately — see `LIBREWXR_RRQPE_ENABLED`) | Every available region |
 
 **Individual regions:**
@@ -423,6 +460,7 @@ Which radar regions to fetch and serve. Accepts group aliases, individual region
 | `MYPENINSULAR` | Peninsular Malaysia + N. Sumatra | MET Malaysia (12-radar composite) | 424 x 551 | 0.022° lon / 0.019° lat (~2.5km) | <1 MB |
 | `MYEAST` | East Malaysia (Borneo) + Brunei | MET Malaysia (12-radar composite) | 640 x 570 | 0.022° lon / 0.019° lat (~2.5km) | <1 MB |
 | `PHCOMP` | Philippines (Luzon, Visayas, Mindanao) | PAGASA PANAHON (9-radar mosaic) | 2048 x 2048 | 0.0069° lon / 0.0091° lat (~770m) | ~4 MB |
+| `ILCOMP` | Israel + surroundings | IMS (Bet Dagan C-band radar) | 940 x 940 | 0.0065° lon / 0.0054° lat (~600m) | ~1 MB |
 | `RRQPE` | Global 60S-70N band, all longitudes (always-on) | NOAA Enterprise Rain Rate GLB-5 (satellite-derived observed precip; the compositor's coarsest tier, filling only pixels no finer radar region claims) | 9000 x 3250 | 0.04° (~4.4km) | ~29 MB |
 
 **Examples:**
@@ -1675,6 +1713,15 @@ Deadline for one satellite fetch pass (list + download + decode). A hung S3 conn
 Fetches global weather alerts from severeweather.wmo.int. The geocode tables used to turn national area codes into polygons are downloaded on first startup and cached locally: MeteoAlarm geocodes (~33 MB), the DWD Warngebiete WFS GeoJSON layers (~12 MB) and the BoM AAC shapefiles (~22 MB, fetched over FTP). They are loaded once per process lifetime. Updates are clock-aligned (:00, :05, :10, …). US alerts come directly from the NWS API; zone-based alerts (e.g. Tornado Watches) are resolved to zone polygons at ingest, with zone geometries disk-cached for 30 days — no per-request NWS queries are needed. See [docs/alerts.md](alerts.md) for the full ingest, geocode-table and entry-semantics guide.
 
 ### `LIBREWXR_ALERTS_ENABLED`
+
+| | |
+|---|---|
+| **Default** | `true` |
+| **Type** | boolean |
+
+### `LIBREWXR_ALERTS_FILTER_ENABLED`
+
+Ingest-time alert-type filter. Drops test messages and law-enforcement / missing-person alerts (AMBER, Silver, criminal activity) from both ingest paths — the WMO CAP feeds and the NWS API — while keeping weather and all-hazard emergency alerts (earthquake, hazmat, evacuation, civil emergency, 911 outages, ...). Alerts with a missing or unrecognised category are kept, so a malformed feed never loses its alerts. Set to `false` to ingest every alert.
 
 | | |
 |---|---|

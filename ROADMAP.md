@@ -10,7 +10,7 @@ status, as this file and the issues are kept in sync. The lists are not exhausti
 
 ## The path to 1.0.0
 
-The current version is 1.0.1. Every section below is an unordered theme: each ships as its
+The current version is 1.2.0. Every section below is an unordered theme: each ships as its
 own 0.x release whenever it is next in line, with the version number assigned at release
 time.
 
@@ -58,7 +58,7 @@ alignment, so it can land alongside any release.
   record + `mcp-publisher login dns`); the GitHub namespace is treated as unusable for the
   `api.librewxr.net` remote under the domain-matching rule.
 - [ ] Create `server.json` at the repo root per the runbook template; `version` tracks
-  `pyproject.toml` at publish time (1.0.1 today - re-check when executing).
+  `pyproject.toml` at publish time (1.2.0 today - re-check when executing).
 - [ ] Publish the hosted instance; published `(name, version)` pairs are immutable, so the
   registry is only touched on real `pyproject.toml` version bumps.
 - [ ] Follow-up: align the SEP-2127 server card name with the chosen namespace - one
@@ -216,6 +216,73 @@ Tracked in issue #54.
 
 - [ ] First-class support for community palettes: external-palette documentation and preview
   generation for user-supplied CSVs.
+
+### Scan-aligned frame interpolation
+
+Tracked in issue #69.
+
+- [x] Interim: document the fetch-interval vs scan-cadence contract in
+  `docs/configuration-reference.md` - a `LIBREWXR_FETCH_INTERVAL` below a region's
+  upstream scan cadence deterministically repeats the same scan across consecutive
+  frames, and missed-scan fallbacks repeat one; both render as freeze-then-jump
+  animation.
+- [ ] Fill a slot that would otherwise repeat a scan with optical-flow interpolation
+  between the region's surrounding scans - the nowcast extrapolation machinery applied
+  between two past scans - so every listed frame changes and animations never freeze
+  between scans. Client-invisible by design: no new endpoints, no scan-time metadata
+  in the API, no client changes.
+
+Note: the reporting fork (Mapeak, commit 9d7896f) solves this with client-visible
+per-region scan metadata, per-tile two-scan rendering and a `/v2/radar/latest`
+endpoint; that design is deliberately not adopted here - the RainViewer compatibility
+contract keeps clients dumb (frame time is generation time, per RainViewer's own
+docs), and repeated scans are a backend content problem for the backend to fix.
+Planned for a feature release after 1.2.0 (1.2.0 shipped the CAP alert-language work and the IMS Israel radar instead).
+
+### Alerts ingest log hygiene (InaTEWS malformed polygons)
+
+- [x] Demote the per-ring `Dropping unrecoverable polygon` WARNING
+  (`alerts_fetcher.py`, one line per bad `<polygon>`, re-logged every 300 s
+  cycle) to DEBUG, and emit one aggregated WARNING per source per fetch cycle
+  carrying a count and the CAP URL. Observed volume: the Indonesian BMKG
+  nowcast feed (`id-inatews-id`) publishes ~19 CAPs/hour during convective
+  afternoons with degenerate rings (identical/duplicated vertices,
+  zero-area slivers), so the per-ring lines flood the log and its WARNING+
+  file mirror. The condition itself is correct and upstream-driven - the
+  v0.6.1 crash fix (`cca95cd`) was caused by the same feed - and only the
+  logging changes; no behaviour change.
+- [x] Give the fully-dropped case a visible trace alongside the demotion: an
+  alert whose only geometry is an unrecoverable ring is dropped entirely at
+  DEBUG (no geocode provider covers Indonesia), so the aggregated WARNING
+  is the only operator signal that real thunderstorm alerts vanished.
+
+Separate decision, deliberately not part of this fix: whether to salvage
+point-like degenerate rings by buffering a collapsed ring's centroid by a
+few km, so BMKG thunderstorm cells appear on the map instead of being
+dropped - a product call on inventing area upstream never specified.
+
+Note: shipped in 1.2.0 (log-only, no behaviour change; no dedicated tracking issue).
+
+### WebSocket per-connection alert language
+
+Tracked in issue #74 - the deferred WebSocket half of the CAP alert-language work (the ingest,
+HTTP `/v2/alerts?lang=`, and MCP halves are handled separately).
+
+- [ ] Accept a `lang` option per connection for the `alerts` topic - a subscribe-message field
+  and/or a `?lang=` query parameter on the WS URL - using the same matching and fallback
+  semantics as `/v2/alerts?lang=` (exact tag -> primary subtag -> English -> first block).
+- [ ] Hub surgery: `ClientState` gains per-connection language state; `_serve_snapshot` and
+  `_broadcast` select the payload by the subscribing client's language; per-language payloads
+  are built and cached keyed on `(lang, artifact last_updated)` so subscribers sharing a
+  language share one build, while `lang`-less clients keep receiving the packaged no-params
+  body exactly as today.
+
+Note: deliberately deferred from the #74 language work. The alerts topic pushes one cached
+packaged payload to every subscriber and the subscribe message carries no per-connection
+options today, so per-connection language is hub surgery rather than a parameter passthrough.
+The HTTP and MCP paths cover requesting-client use cases; this half only matters once a push
+consumer wants localized text. If #74 closes with the HTTP/MCP work, file a fresh issue when
+scheduling this and update the reference above.
 
 ### Your ideas here
 

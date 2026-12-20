@@ -290,6 +290,13 @@ class Settings(BaseSettings):
     # store grid.
     ims_base_url: str = "https://ims.gov.il"
     ims_enabled: bool = True
+    # Publication lag (seconds) used as a ceiling when labelling frame
+    # timestamps, as with mmd_publish_lag_sec.  IMS publishes each 5-min
+    # frame ~5-20 min after its scan time; the newest listed frame is
+    # labelled at the current wall-clock 5-min slot so the newest slot is
+    # populated, unless it is older than this, in which case it keeps its
+    # scan time and ILCOMP falls through to RRQPE.
+    ims_publish_lag_sec: int = 1200
     # PAGASA (Philippine Atmospheric, Geophysical and Astronomical
     # Services Administration) PANAHON radar mosaic via the anonymous
     # same-origin JSON+PNG API at panahon.gov.ph (the old CDN host was
@@ -660,6 +667,9 @@ class Settings(BaseSettings):
     alerts_fetch_interval: int = 300  # 5 minutes, aligned to clock boundaries
     alerts_cache_dir: str = ""  # Cache dir for geocode tables + NWS zones; empty = system temp
     alerts_concurrency: int = 5  # Max concurrent WMO HTTP connections
+    # Master switch for the ingest-time alert-type filter: drops test messages
+    # and law-enforcement / missing-person alerts.  Off = ingest every alert.
+    alerts_filter_enabled: bool = True
 
     # Tile request tracking — observational only; surfaces hot tiles in /health
     # for diagnostic use.  Originally instrumentation for a planned adaptive

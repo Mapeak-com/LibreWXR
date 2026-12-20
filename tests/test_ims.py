@@ -19,6 +19,7 @@ from librewxr.sources.regional.middle_east.israel.radar.ims.source import (
     _parse_frames,
     _parse_legend,
     _rain_rate_to_dbz,
+    _relabel_to_slot,
 )
 
 
@@ -96,6 +97,23 @@ class TestParseFrames:
         assert _parse_frames({"data": {}}) == {}
 
 
+class TestRelabelToSlot:
+    frames = {1000 * 300: "a", 1000 * 300 + 300: "b"}
+
+    def test_newest_frame_is_labelled_at_the_current_slot(self):
+        relabelled = _relabel_to_slot(self.frames, 1200, now_unix=1000 * 300 + 300 + 610)
+        assert relabelled == {1000 * 300 + 600: "a", 1000 * 300 + 900: "b"}
+
+    def test_frames_older_than_the_ceiling_keep_their_scan_time(self):
+        assert _relabel_to_slot(self.frames, 1200, now_unix=1000 * 300 + 300 + 1500) == self.frames
+
+    def test_frame_already_at_the_current_slot_is_unchanged(self):
+        assert _relabel_to_slot(self.frames, 1200, now_unix=1000 * 300 + 300 + 60) == self.frames
+
+    def test_no_frames(self):
+        assert _relabel_to_slot({}, 1200) == {}
+
+
 class TestDecode:
     def test_legend_stops_decode_to_their_rate(self):
         rgb, dbz = _parse_legend(_listing())
@@ -153,4 +171,24 @@ class TestFetch:
         assert frame[100, 100] == _uint8(_rain_rate_to_dbz(2.0))
         missing = await source.fetch_frame(REGIONS["ILCOMP"], datetime(2026, 12, 7, 11, 35, tzinfo=timezone.utc))
         assert missing is None
+        await source.close()
+
+    async def test_a_relabelled_frame_is_downloaded_once(self):
+        listing = _listing([_item("2026-12-07 13:30:00")])
+        downloads = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/he/radar_satellite":
+                return httpx.Response(200, content=json.dumps(listing), headers={"content-type": "application/json"})
+            downloads.append(request.url.path)
+            return httpx.Response(200, content=_png((0x00, 0xB0, 0x2C)), headers={"content-type": "image/png"})
+
+        source = IMSSource("https://ims.example", interval_sec=300)
+        source._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        scan = datetime(2026, 12, 7, 11, 30, tzinfo=timezone.utc)
+        await source.fetch_frame(REGIONS["ILCOMP"], scan)
+        source._frames = {int(scan.timestamp()) + 300: source._frames[int(scan.timestamp())]}
+        moved = await source.fetch_frame(REGIONS["ILCOMP"], datetime(2026, 12, 7, 11, 35, tzinfo=timezone.utc))
+        assert moved is not None
+        assert len(downloads) == 1
         await source.close()

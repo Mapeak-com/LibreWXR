@@ -243,6 +243,7 @@ Returns active weather alerts as a GeoJSON `FeatureCollection`. Each feature car
 | `lat`, `lon` | Alerts whose polygon contains the point (zone-based alerts are resolved to polygons at ingest, so no per-request NWS calls) |
 | `bbox` | `west,south,east,north` — alerts whose polygon intersects the box (polygon-only) |
 | `simplify` | Polygon simplification tolerance in meters (default `1000`, set `0` for full resolution) |
+| `lang` | Preferred alert language (exact match, then primary-subtag match, e.g. `fr` or `fr-CA`); falls back per alert to English, then the alert's first language |
 
 Returns `503 Service Unavailable` if `LIBREWXR_ALERTS_ENABLED=false` on the server.
 
@@ -275,7 +276,8 @@ Simplification only affects the geometry in the response — point/bbox filterin
         "expires": 1778709600,
         "description": "...",
         "regions": ["Jefferson County"],
-        "uri": "https://api.weather.gov/alerts/NWS-IDP-STS-12345678"
+        "uri": "https://api.weather.gov/alerts/NWS-IDP-STS-12345678",
+        "language": "en-us"
       }
     }
   ]
@@ -601,7 +603,7 @@ Start with a basic HTML page with Leaflet and a full-screen map:
 
 The dark `background` on `#map` shows through the transparent radar tiles where there is no precipitation and prevents Leaflet's default light-grey flash while tiles load; pick any color that matches your page theme.
 
-This gives you a base map centered on the US. You can change the `setView` coordinates and zoom to center on any region — for example, `[50.0, 10.0]` for Europe, `[56.0, -96.0]` for Canada, `[23.7, 121.0]` for Taiwan, `[13.7, -88.9]` for El Salvador, `[4.0, 109.0]` for the MET Malaysia / Borneo composite, or `[13.0, 122.5]` for the PAGASA Philippines composite.
+This gives you a base map centered on the US. You can change the `setView` coordinates and zoom to center on any region — for example, `[50.0, 10.0]` for Europe, `[56.0, -96.0]` for Canada, `[23.7, 121.0]` for Taiwan, `[13.7, -88.9]` for El Salvador, `[4.0, 109.0]` for the MET Malaysia / Borneo composite, `[13.0, 122.5]` for the PAGASA Philippines composite, or `[31.9, 34.8]` for the IMS Israel radar.
 
 ### 2. Fetching Radar Metadata
 

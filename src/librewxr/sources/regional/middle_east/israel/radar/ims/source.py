@@ -125,6 +125,27 @@ def _parse_frames(payload: dict) -> dict[int, str]:
     return frames
 
 
+def _relabel_to_slot(frames: dict[int, str], publish_lag_sec: int, now_unix: int | None = None) -> dict[int, str]:
+    """Shift the frames so the newest is labelled at the current wall-clock 5-min slot.
+
+    IMS publishes each frame ~5-20 min after its scan time, so labelled by
+    scan time the newest store slot would be empty on nearly every fetch.
+    As with MMD (see ``_frame_timestamps`` there), the newest frame is
+    labelled at the current slot instead and the older ones keep their
+    spacing - unless the newest is more than ``publish_lag_sec`` old, which
+    is then genuinely old data and keeps its scan time.  ``now_unix``
+    defaults to ``time.time()``.
+    """
+    if not frames:
+        return {}
+    now = int(time.time()) if now_unix is None else int(now_unix)
+    newest = max(frames)
+    offset = (now // _NATIVE_CADENCE_SEC) * _NATIVE_CADENCE_SEC - newest
+    if now - newest > publish_lag_sec or offset <= 0:
+        return dict(frames)
+    return {ts + offset: file_name for ts, file_name in frames.items()}
+
+
 def _mercator_y(lat: float) -> float:
     return math.log(math.tan(math.pi / 4 + math.radians(lat) / 2))
 
@@ -170,9 +191,10 @@ class IMSSource:
 
     One listing request per refresh gives the frame times, file paths and
     legend; frame PNGs are downloaded lazily, only for the slots the
-    fetcher asks for, and kept decoded in a small cache.  Requests are
-    snapped to the 5-min native cadence, so the source serves both the
-    default 10-min store grid and a 5-min one
+    fetcher asks for, and kept decoded in a small cache keyed by file, as
+    relabelling (``_relabel_to_slot``) can move a frame to another slot
+    between listings.  Requests are snapped to the 5-min native cadence, so
+    the source serves both the default 10-min store grid and a 5-min one
     (``LIBREWXR_FETCH_INTERVAL=300``).
     """
 
@@ -180,13 +202,14 @@ class IMSSource:
     _REFRESH_TTL_SEC = 120
     _CACHE_MAX = 48
 
-    def __init__(self, base_url: str = "https://ims.gov.il", interval_sec: int = 600):
+    def __init__(self, base_url: str = "https://ims.gov.il", interval_sec: int = 600, publish_lag_sec: int = 1200):
         self._base_url = base_url.rstrip("/")
         self._interval_sec = interval_sec
+        self._publish_lag_sec = publish_lag_sec
         self._client: httpx.AsyncClient | None = None
         self._frames: dict[int, str] = {}
         self._palette_rgb, self._palette_dbz = _parse_legend({})
-        self._decoded: dict[int, np.ndarray] = {}
+        self._decoded: dict[str, np.ndarray] = {}
         self._last_list_unix = 0.0
         self._lock = asyncio.Lock()
 
@@ -221,24 +244,21 @@ class IMSSource:
 
     async def _fetch_for_ts(self, ts: int) -> np.ndarray | None:
         ts = (ts // _NATIVE_CADENCE_SEC) * _NATIVE_CADENCE_SEC
-        cached = self._decoded.get(ts)
-        if cached is not None:
-            return cached
         async with self._lock:
-            cached = self._decoded.get(ts)
-            if cached is not None:
-                return cached
             if ts not in self._frames and time.time() - self._last_list_unix >= self._REFRESH_TTL_SEC:
                 await self._refresh_listing()
             file_name = self._frames.get(ts)
             if file_name is None:
                 return None
+            cached = self._decoded.get(file_name)
+            if cached is not None:
+                return cached
             decoded = await self._download(file_name)
             if decoded is None:
                 return None
-            self._decoded[ts] = decoded
-            for old in sorted(self._decoded)[:-self._CACHE_MAX]:
-                del self._decoded[old]
+            self._decoded[file_name] = decoded
+            while len(self._decoded) > self._CACHE_MAX:
+                del self._decoded[next(iter(self._decoded))]
             return decoded
 
     async def _refresh_listing(self) -> None:
@@ -247,11 +267,11 @@ class IMSSource:
         The site answers with sticky load-balancer cookies; a client that
         keeps sending them stays pinned to one backend, which was seen to
         keep serving a listing that stopped advancing while fresh visitors
-        got new frames.  Cookies are dropped and the URL is cache-busted.
+        got new frames, so the cookies are dropped before each listing.
         """
         client = await self._get_client()
         client.cookies.clear()
-        url = f"{self._base_url}{self._LIST_PATH}?t={int(time.time())}"
+        url = f"{self._base_url}{self._LIST_PATH}"
         resp = await retry_get(client, url, log_name="IMS")
         self._last_list_unix = time.time()
         if resp is None or resp.status_code != 200:
@@ -266,7 +286,7 @@ class IMSSource:
         if not frames:
             logger.warning("IMS listing carried no IMSRadar4GIS frames")
             return
-        self._frames = frames
+        self._frames = _relabel_to_slot(frames, self._publish_lag_sec)
         self._palette_rgb, self._palette_dbz = _parse_legend(payload)
 
     async def _download(self, file_name: str) -> np.ndarray | None:
