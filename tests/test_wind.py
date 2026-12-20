@@ -145,21 +145,29 @@ def test_wind_metadata_is_unavailable_before_the_first_publish(wind_client):
     assert wind_client.get("/v2/wind.json").status_code == 503
 
 
-def test_wind_routes_serve_the_published_hour(wind_client):
-    routes.wind_store.publish(RUN, RUN, b"png-bytes")
+def test_wind_routes_serve_each_level_of_the_published_hour(wind_client):
+    routes.wind_store.publish(RUN, RUN, b"surface", b"steering")
     metadata = wind_client.get("/v2/wind.json")
     assert metadata.status_code == 200
     body = metadata.json()
-    assert body["path"] == f"/v2/wind/{RUN}.png"
+    assert body["levels"] == {"10m": f"/v2/wind/10m/{RUN}.png", "700hPa": f"/v2/wind/700hPa/{RUN}.png"}
     assert body["time"] == RUN
-    png = wind_client.get(body["path"])
+    png = wind_client.get(body["levels"]["700hPa"])
     assert png.status_code == 200
-    assert png.content == b"png-bytes"
+    assert png.content == b"steering"
     assert png.headers["content-type"] == "image/png"
-    assert wind_client.get(f"/v2/wind/{RUN + HOUR}.png").status_code == 404
+    assert wind_client.get(f"/v2/wind/10m/{RUN + HOUR}.png").status_code == 404
+    assert wind_client.get(f"/v2/wind/850hPa/{RUN}.png").status_code == 404
+
+
+def test_wind_path_is_the_10m_level_for_older_clients(wind_client):
+    routes.wind_store.publish(RUN, RUN, b"surface")
+    body = wind_client.get("/v2/wind.json").json()
+    assert body["levels"] == {"10m": f"/v2/wind/10m/{RUN}.png"}
+    assert wind_client.get(body["path"]).content == b"surface"
 
 
 def test_wind_routes_are_unavailable_when_disabled(wind_client, monkeypatch):
     monkeypatch.setattr(routes, "wind_store", None)
     assert wind_client.get("/v2/wind.json").status_code == 503
-    assert wind_client.get(f"/v2/wind/{RUN}.png").status_code == 503
+    assert wind_client.get(f"/v2/wind/10m/{RUN}.png").status_code == 503

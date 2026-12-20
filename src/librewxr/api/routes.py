@@ -44,7 +44,7 @@ from librewxr.data.lightning_store import LightningStore
 from librewxr.data.regions import REGIONS, RegionDef
 from librewxr.data.scans import RegionMoment, RegionScan, latest_change, region_at, region_moment
 from librewxr.data.forecast import ForecastStore
-from librewxr.data.wind import WindStore
+from librewxr.data.wind import WIND_LEVELS, WindStore
 from librewxr.data.store import FrameStore
 from librewxr.data.worker_pulse import (
     read_pipeline_pulse,
@@ -2448,13 +2448,22 @@ async def get_lightning(
 
 @router.get("/v2/wind.json")
 async def wind_metadata() -> Response:
-    """The wind of the current hour: the address of its PNG and how to read its channels."""
+    """The wind of the current hour: the address of the PNG of each published level and how to read their channels.
+
+    ``path`` is the 10 m level's PNG, kept for clients that predate ``levels``.
+    """
     if wind_store is None:
         raise HTTPException(status_code=503, detail="Wind is disabled")
     metadata = await asyncio.to_thread(wind_store.read_metadata)
     if metadata is None:
         raise HTTPException(status_code=503, detail="Wind is not available yet")
-    body = {**metadata, "host": settings.public_url.rstrip("/"), "path": f"/v2/wind/{metadata['time']}.png"}
+    hour = metadata["time"]
+    levels = {
+        level: f"/v2/wind/{level}/{hour}.png"
+        for level in WIND_LEVELS
+        if await asyncio.to_thread(wind_store.level_path(level, hour).exists)
+    }
+    body = {**metadata, "host": settings.public_url.rstrip("/"), "levels": levels, "path": f"/v2/wind/10m/{hour}.png"}
     return Response(
         content=json.dumps(body),
         media_type="application/json",
@@ -2462,13 +2471,15 @@ async def wind_metadata() -> Response:
     )
 
 
-@router.get("/v2/wind/{timestamp}.png")
-async def wind_png(timestamp: int) -> Response:
-    """The wind of one hour, u in the red channel and v in the green one; never changes once published."""
+@router.get("/v2/wind/{level}/{timestamp}.png")
+async def wind_png(level: str, timestamp: int) -> Response:
+    """The wind of one hour at ``level`` (10m or 700hPa), u in the red channel and v in the green one; never changes once published."""
     if wind_store is None:
         raise HTTPException(status_code=503, detail="Wind is disabled")
+    if level not in WIND_LEVELS:
+        raise HTTPException(status_code=404, detail="Wind level not found")
     try:
-        png = await asyncio.to_thread(wind_store.png_path(timestamp).read_bytes)
+        png = await asyncio.to_thread(wind_store.level_path(level, timestamp).read_bytes)
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="Wind not found")
     return Response(

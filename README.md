@@ -506,10 +506,10 @@ Returns recent lightning strikes as a GeoJSON `FeatureCollection` of `Point` fea
 
 ```
 GET /v2/wind.json
-GET /v2/wind/{time}.png
+GET /v2/wind/{level}/{time}.png
 ```
 
-`/v2/wind.json` describes the 10 m wind of the current hour: its `time`, the `path` of its PNG (relative to `host`), the forecast `run` it comes from, and how to read the PNG - `width` x `height` points every `resolution` degrees from `west` / `north`, with u (eastward) in the red channel and v (northward) in the green one, both mapped linearly from `min`..`max` m/s to 0..255. A PNG never changes once published. Returns `503` when wind is disabled or not fetched yet.
+`/v2/wind.json` describes the wind of the current hour at two levels: `10m`, near the ground, and `700hPa`, about 3 km up, which steers the rain clouds. It lists its `time`, the PNG of each level under `levels` (paths relative to `host`; `path` is the `10m` one), the forecast `run` it comes from, and how to read the PNGs - `width` x `height` points every `resolution` degrees from `west` / `north`, with u (eastward) in the red channel and v (northward) in the green one, both mapped linearly from `min`..`max` m/s to 0..255. A PNG never changes once published. Returns `503` when wind is disabled or not fetched yet.
 
 #### WebSocket (LibreWXR extension)
 
@@ -737,7 +737,7 @@ Layered ahead of IFS via specificity-first dispatch (see the [Regional NWP chain
 
 ### Wind
 
-- **ECMWF IFS open data** at [data.ecmwf.int](https://www.ecmwf.int/en/forecasts/datasets/open-data) — the 10 m wind of the 3-hourly 0.25 degree forecasts, blended to the current hour for `/v2/wind.json`. Licensed [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/).
+- **ECMWF IFS open data** at [data.ecmwf.int](https://www.ecmwf.int/en/forecasts/datasets/open-data) — the 10 m and 700 hPa wind of the 3-hourly 0.25 degree forecasts, blended to the current hour for `/v2/wind.json`. Licensed [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/).
 
 ### Weather alerts
 

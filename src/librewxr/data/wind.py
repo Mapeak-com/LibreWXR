@@ -70,6 +70,8 @@ SURFACE_NAMES = ("u10", "v10")
 STEERING_FIELDS = (("u", "700"), ("v", "700"))
 STEERING_NAMES = ("u", "v")
 STEERING_SUFFIX = "-700hPa"
+# The published levels, by ECMWF's names, to the suffix of their PNG files.
+WIND_LEVELS = {"10m": "", "700hPa": STEERING_SUFFIX}
 
 
 def current_hour(now: float) -> int:
@@ -159,11 +161,14 @@ class WindStore:
     def __init__(self, cache_dir: Path):
         self.directory = Path(cache_dir) / WIND_DIR_NAME
 
+    def level_path(self, level: str, hour: int) -> Path:
+        return self.directory / f"{hour}{WIND_LEVELS[level]}.png"
+
     def png_path(self, hour: int) -> Path:
-        return self.directory / f"{hour}.png"
+        return self.level_path("10m", hour)
 
     def steering_path(self, hour: int) -> Path:
-        return self.directory / f"{hour}{STEERING_SUFFIX}.png"
+        return self.level_path("700hPa", hour)
 
     def read_steering(self) -> tuple[dict, np.ndarray, np.ndarray] | None:
         """The metadata and the u and v (m/s) of the latest published 700 hPa wind, None when there is none."""

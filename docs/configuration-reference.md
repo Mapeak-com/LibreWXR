@@ -1634,7 +1634,7 @@ Presentational cap on the number of flashes drawn per tile. When a tile holds mo
 
 ## Wind
 
-The 10 m wind of the current hour for wind-particle overlays, served at `/v2/wind.json`. The pipeline downloads only the `10u` and `10v` fields of the two [ECMWF IFS open-data](https://www.ecmwf.int/en/forecasts/datasets/open-data) forecast steps around the hour (3-hourly, 0.25 degrees, about 1.5 MB in all, located through each file's `.index`), blends them to the hour and publishes a 0.5 degree PNG under `<cache_dir>/wind/`. ECMWF open data is CC BY 4.0.
+The 10 m and 700 hPa wind of the current hour for wind-particle overlays, served at `/v2/wind.json`, and the 700 hPa one also moves the forecast's rain. The pipeline downloads only the `10u` and `10v` fields, and `u` and `v` at 700 hPa, of the two [ECMWF IFS open-data](https://www.ecmwf.int/en/forecasts/datasets/open-data) forecast steps around the hour (3-hourly, 0.25 degrees, about 1.5 MB in all, located through each file's `.index`), blends them to the hour and publishes a 0.5 degree PNG of each level under `<cache_dir>/wind/`. ECMWF open data is CC BY 4.0.
 
 ### `LIBREWXR_WIND_ENABLED`
 

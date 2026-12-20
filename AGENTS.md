@@ -256,7 +256,7 @@ All config via `LIBREWXR_*` env vars or `.env` file. Settings defined in `src/li
 - `LIBREWXR_LIGHTNING_MAX_DRAW_PER_TILE`: presentational strongest-by-energy draw cap per tile (default 1000); the store always holds every flash in the window
 
 **Wind:**
-- `LIBREWXR_WIND_ENABLED`: fetch the 10 m wind of the current hour from ECMWF IFS open data and serve it at `/v2/wind.json` (default true)
+- `LIBREWXR_WIND_ENABLED`: fetch the 10 m and 700 hPa wind of the current hour from ECMWF IFS open data and serve them at `/v2/wind.json` (default true)
 - `LIBREWXR_WIND_FETCH_INTERVAL`: seconds between checks for a new hour (default 600)
 - `LIBREWXR_WIND_BASE_URL`: ECMWF open-data base URL or a mirror of it (default `https://data.ecmwf.int/forecasts`)
 

@@ -54,6 +54,10 @@
     const WIND_PARTICLE_FRAMES = 80;
     const WIND_PIXELS_PER_METER_PER_SECOND = 0.12;
     const WIND_TRAIL_FADE = 0.92;
+    /** Up to this zoom the particles follow the 700 hPa wind that moves the rain, above it the 10 m wind */
+    const WIND_CLOUD_MAX_ZOOM = 11;
+    /** The wind in m/s that gets the last color at each level, as the wind aloft is two to three times stronger */
+    const WIND_STRONG = { "10m": 20, "700hPa": 40 };
 
     const map = new maplibregl.Map({
       container: "map",
@@ -166,26 +170,27 @@
       areaLabel.textContent = `${latest.region}: latest scan ${formatTime(latest.time)} (${minutes} min ago) - newest listed ${formatTime(newest)}${forecast}`;
     }
 
-    /** The wind of the current hour, decoded once per hour: u in the red channel, v in the green one */
+    /** The wind of the current hour at the level of the zoom, decoded once per hour: u in the red channel, v in the green one */
     async function loadWind() {
       const response = await fetch("v2/wind.json");
       if (!response.ok) {
         return;
       }
       const metadata = await response.json();
-      if (wind?.metadata.time === metadata.time) {
+      const level = map.getZoom() <= WIND_CLOUD_MAX_ZOOM && metadata.levels["700hPa"] ? "700hPa" : "10m";
+      if (wind?.metadata.time === metadata.time && wind.level === level) {
         return;
       }
       const image = new Image();
       image.crossOrigin = "anonymous";
-      image.src = `${metadata.host}${metadata.path}`;
+      image.src = `${metadata.host}${metadata.levels[level]}`;
       await image.decode();
       const canvas = document.createElement("canvas");
       canvas.width = metadata.width;
       canvas.height = metadata.height;
       const context = canvas.getContext("2d", { willReadFrequently: true });
       context.drawImage(image, 0, 0);
-      wind = { metadata, pixels: context.getImageData(0, 0, metadata.width, metadata.height).data };
+      wind = { metadata, level, pixels: context.getImageData(0, 0, metadata.width, metadata.height).data };
     }
 
     function windComponent(channel, column, row) {
@@ -236,7 +241,7 @@
         const [u, v] = windAt(map.unproject([particle.x, particle.y]));
         const x = particle.x + u * WIND_PIXELS_PER_METER_PER_SECOND;
         const y = particle.y - v * WIND_PIXELS_PER_METER_PER_SECOND;
-        windContext.strokeStyle = `hsla(${200 - 200 * Math.min(Math.hypot(u, v) / 20, 1)}, 85%, 40%, 0.9)`;
+        windContext.strokeStyle = `hsla(${200 - 200 * Math.min(Math.hypot(u, v) / WIND_STRONG[wind.level], 1)}, 85%, 40%, 0.9)`;
         windContext.beginPath();
         windContext.moveTo(particle.x, particle.y);
         windContext.lineTo(x, y);
